@@ -377,7 +377,7 @@ test('cacheHitRate aggregates Claude, Codex, and generic events, ignores missing
     assert.equal(scan.sources.claude.scanned, 1);
     assert.equal(scan.sources.claude.cached, 0);
     const cacheWritten = JSON.parse(fs.readFileSync(env.options.cacheFile, 'utf8'));
-    assert.equal(cacheWritten.version, 2);
+    assert.equal(cacheWritten.version, 3);
 
     const ranking = rankSpeedRows(scan.rows);
     const byModel = Object.fromEntries(ranking.map((r) => [r.model, r]));
@@ -451,4 +451,69 @@ test('speedDispatchScores excludes cancelled records and omits models with only 
   const codex = scores.find((score) => score.provider === 'codex');
   assert.deepEqual(codex, { provider: 'codex', model: 'gpt-5.3-codex', successes: 1, total: 2 });
   assert.equal(scores.find((score) => score.provider === 'claude'), undefined);
+});
+
+const isoAt = (ms) => new Date(ms).toISOString();
+function writeLines(file, lines, now = FIXTURE_NOW) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+  fs.utimesSync(file, new Date(now), new Date(now));
+}
+
+test('a Claude message whose blocks are split by tool results is one request, from the first prompt to its last block', async () => {
+  const env = makeHome();
+  try {
+    const t = FIXTURE_NOW - 3600_000;
+    const assistant = (id, at, tokens) => ({ type: 'assistant', timestamp: isoAt(t + at), message: { id, model: 'claude-opus-5-5', usage: { output_tokens: tokens } } });
+    const user = (at) => ({ type: 'user', uuid: `u-${at}`, timestamp: isoAt(t + at), message: { role: 'user', content: 'x' } });
+    writeLines(path.join(env.options.claudeDir, 'p', 'split.jsonl'), [
+      // 一条消息先写出第一个 tool_use，工具结果先回来，随后才写出同一条消息的下一块。
+      user(0), assistant('msg-a', 10_000, 1500), user(11_000), assistant('msg-a', 20_000, 2000),
+      // 之后的普通请求从它前面最近的 user 行起算。
+      user(21_000), assistant('msg-b', 31_000, 1500),
+    ]);
+    const [row] = rankSpeedRows((await scanSpeed({ ...env.options, now: FIXTURE_NOW })).rows);
+    assert.equal(row.requests, 2, 'msg-a counts once, not once per run of lines');
+    assert.equal(row.outputTokens, 3500);
+    // msg-a：2000 token / 20 秒 = 100 tok/s；msg-b：1500 / 10 = 150 tok/s；中位数取两者之间。
+    assert.ok(Math.abs(row.longRate - 125) / 125 <= 0.02, `longRate ${row.longRate}`);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('a Codex token_count that trails the tool output does not wipe the start of the next request', async () => {
+  const env = makeHome();
+  try {
+    const t = FIXTURE_NOW - 3600_000;
+    const at = (ms, type, payload) => ({ timestamp: isoAt(t + ms), type, payload });
+    const usage = { output_tokens: 1500 };
+    const count = (total) => ({ type: 'token_count', info: { total_token_usage: { total_tokens: total }, last_token_usage: usage } });
+    writeLines(path.join(env.options.codexDir, 'rollout.jsonl'), [
+      at(0, 'turn_context', { model: 'gpt-5.3-codex' }),
+      at(0, 'event_msg', { type: 'task_started' }),
+      at(100, 'response_item', { type: 'message', role: 'user' }),
+      at(2_000, 'response_item', { type: 'reasoning' }),
+      at(10_100, 'response_item', { type: 'custom_tool_call' }),
+      at(10_200, 'token_usage_record', { response_id: 'r1', usage }),
+      // 新版顺序：工具输出先落盘，上一请求的 token_count 才跟上。
+      at(12_000, 'response_item', { type: 'custom_tool_call_output' }),
+      at(12_100, 'event_msg', count(5000)),
+      at(14_000, 'response_item', { type: 'reasoning' }),
+      at(22_000, 'response_item', { type: 'custom_tool_call' }),
+      at(22_100, 'token_usage_record', { response_id: 'r2', usage }),
+      at(24_000, 'response_item', { type: 'custom_tool_call_output' }),
+      at(24_100, 'event_msg', count(10_000)),
+      at(34_000, 'response_item', { type: 'message', role: 'assistant' }),
+      at(34_100, 'token_usage_record', { response_id: 'r3', usage }),
+      at(34_200, 'event_msg', count(15_000)),
+    ]);
+    const [row] = rankSpeedRows((await scanSpeed({ ...env.options, now: FIXTURE_NOW })).rows);
+    assert.equal(row.requests, 3, 'every billed request with a start and an output is timed');
+    assert.equal(row.outputTokens, 4500);
+    // 三次都是 1500 token / 10 秒。
+    assert.ok(Math.abs(row.longRate - 150) / 150 <= 0.01, `longRate ${row.longRate}`);
+  } finally {
+    env.cleanup();
+  }
 });

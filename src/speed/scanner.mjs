@@ -10,7 +10,7 @@ import {
   speedSample,
 } from './histogram.mjs';
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const DAY_MS = 86_400_000;
 
 const nonNegNumber = (value) => {
@@ -102,19 +102,12 @@ const parseJson = (line) => {
   }
 };
 
-// Claude Code：type=user 条目为起点，同 message.id 最后一块的时间戳为终点。
+// Claude Code：一条消息（message.id）的各块分多行落盘，中间可能夹着先回来的工具结果行。
+// 整条消息算一次请求：起点是第一块之前最近的 type=user 条目，终点是最后一块的时间戳，token 取各行最大值。
 async function scanClaudeFile(file) {
   const acc = new RowAccumulator();
   let lastUserMs = null;
-  let current = null;
-  const flush = () => {
-    if (current && current.startMs !== null && !String(current.model ?? '<').startsWith('<')) {
-      const totalInput = current.hasCacheFields ? current.input + current.cacheRead + current.cacheCreate : 0;
-      const cacheUsage = totalInput > 0 ? { inputTokens: totalInput, cachedInputTokens: current.cacheRead } : null;
-      acc.add('claude', current.model, null, current.tokens, current.startMs, current.endMs, cacheUsage);
-    }
-    current = null;
-  };
+  const messages = new Map();
   await forEachLine(file, (line) => {
     const userLine = line.includes('"type":"user"');
     if (!userLine && !line.includes('"output_tokens"')) return;
@@ -122,7 +115,6 @@ async function scanClaudeFile(file) {
     if (!entry) return;
     const ms = parseMs(entry.timestamp);
     if (entry.type === 'user') {
-      flush();
       if (ms !== null) lastUserMs = ms;
       return;
     }
@@ -131,32 +123,28 @@ async function scanClaudeFile(file) {
     const usage = message.usage;
     const tokens = usage?.output_tokens;
     if (!Number.isFinite(tokens)) return;
-    const input = nonNegNumber(usage?.input_tokens);
-    const cacheRead = nonNegNumber(usage?.cache_read_input_tokens);
-    const cacheCreate = nonNegNumber(usage?.cache_creation_input_tokens);
-    if (current?.id !== message.id) {
-      flush();
-      current = {
-        id: message.id, model: message.model, startMs: lastUserMs, endMs: ms, tokens,
-        input: input ?? 0,
-        cacheRead: cacheRead ?? 0,
-        cacheCreate: cacheCreate ?? 0,
-        hasCacheFields: cacheRead !== null || cacheCreate !== null,
-      };
+    let held = messages.get(message.id);
+    if (!held) {
+      held = { model: message.model, startMs: null, endMs: ms, tokens, input: 0, cacheRead: 0, cacheCreate: 0, hasCacheFields: false };
+      messages.set(message.id, held);
     }
-    current.endMs = Math.max(current.endMs, ms);
-    current.tokens = Math.max(current.tokens, tokens);
-    if (input !== null) current.input = Math.max(current.input, input);
-    if (cacheRead !== null) {
-      current.cacheRead = Math.max(current.cacheRead, cacheRead);
-      current.hasCacheFields = true;
-    }
-    if (cacheCreate !== null) {
-      current.cacheCreate = Math.max(current.cacheCreate, cacheCreate);
-      current.hasCacheFields = true;
+    held.startMs ??= lastUserMs;
+    held.endMs = Math.max(held.endMs, ms);
+    held.tokens = Math.max(held.tokens, tokens);
+    held.input = Math.max(held.input, nonNegNumber(usage?.input_tokens) ?? 0);
+    for (const [field, key] of [['cacheRead', 'cache_read_input_tokens'], ['cacheCreate', 'cache_creation_input_tokens']]) {
+      const value = nonNegNumber(usage?.[key]);
+      if (value === null) continue;
+      held[field] = Math.max(held[field], value);
+      held.hasCacheFields = true;
     }
   });
-  flush();
+  for (const held of messages.values()) {
+    if (held.startMs === null || String(held.model ?? '<').startsWith('<')) continue;
+    const totalInput = held.hasCacheFields ? held.input + held.cacheRead + held.cacheCreate : 0;
+    const cacheUsage = totalInput > 0 ? { inputTokens: totalInput, cachedInputTokens: held.cacheRead } : null;
+    acc.add('claude', held.model, null, held.tokens, held.startMs, held.endMs, cacheUsage);
+  }
   return acc.toRows();
 }
 
@@ -173,18 +161,21 @@ function codexCacheUsage(usage) {
 
 // Codex：用户消息 / task_started / 工具输出为起点，本次最后一个模型输出项为终点，
 // 在 token_usage_record（新格式）或 token_count（旧格式）处出账。
+// 起点在第一个输出项出现时才锁定给这次请求：新格式里上一请求的 token_count 会落在工具输出之后，
+// 出账只清掉已锁定的那一段，不能把刚记下的下一次起点一起清掉。
 async function scanCodexFile(file) {
   const acc = new RowAccumulator();
   let model = null;
-  let startMs = null;
+  let requestStartMs = null;
+  let callStartMs = null;
   let lastOutputMs = null;
   let lastTotal = null;
   const seenResponses = new Set();
   const settle = (out, cacheUsage = null) => {
-    if (startMs !== null && lastOutputMs !== null && Number.isFinite(out)) {
-      acc.add('codex', model, null, out, startMs, lastOutputMs, cacheUsage);
+    if (callStartMs !== null && lastOutputMs !== null && Number.isFinite(out)) {
+      acc.add('codex', model, null, out, callStartMs, lastOutputMs, cacheUsage);
     }
-    startMs = null;
+    callStartMs = null;
     lastOutputMs = null;
   };
   await forEachLine(file, (line) => {
@@ -202,8 +193,7 @@ async function scanCodexFile(file) {
       settle(payload.usage?.output_tokens, codexCacheUsage(payload.usage));
     } else if (entry.type === 'event_msg') {
       if (payload.type === 'task_started') {
-        startMs = ms;
-        lastOutputMs = null;
+        requestStartMs = ms;
       } else if (payload.type === 'token_count' && payload.info) {
         const total = payload.info.total_token_usage?.total_tokens;
         if (total !== undefined && total === lastTotal) return;
@@ -211,13 +201,10 @@ async function scanCodexFile(file) {
         settle(payload.info.last_token_usage?.output_tokens, codexCacheUsage(payload.info.last_token_usage));
       }
     } else if (entry.type === 'response_item') {
-      if (payload.type === 'message' && payload.role === 'user') {
-        startMs = ms;
-        lastOutputMs = null;
-      } else if (CODEX_START_ITEMS.has(payload.type)) {
-        startMs = ms;
-        lastOutputMs = null;
+      if ((payload.type === 'message' && payload.role === 'user') || CODEX_START_ITEMS.has(payload.type)) {
+        requestStartMs = ms;
       } else if (CODEX_OUTPUT_ITEMS.has(payload.type) || (payload.type === 'message' && payload.role === 'assistant')) {
+        if (callStartMs === null) callStartMs = requestStartMs;
         lastOutputMs = ms;
       }
     }
