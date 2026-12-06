@@ -56,8 +56,8 @@ Candidates are tried in `priority` order (default: array order). Each one target
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `paceMarginPercent` | 10 | A long window may be this far behind Even Pace before it blocks (> 0). |
-| `longTaskMinRemainingPercent` | 30 | Minimum effective remaining percent for `long` tasks. |
+| `paceMarginPercent` | 10 | A long window may be this far behind Even Pace before it blocks (> 0). `long` tasks get half of it. |
+| `longTaskMinRemainingPercent` | 30 | Minimum effective remaining percent for `long` tasks on windows without a reset time. |
 | `defaultMinRemainingPercent` | 20 | Minimum for every other task. |
 | `shortWindowMaxUsedPercent` | 90 | Default short-window cap. |
 | `recheckAfterMinutes` | 15 | Gap used for `nextCheckAt`. |
@@ -137,6 +137,8 @@ Scoring (`modelpace scores`, MCP `dispatch_scores`): `failed` and `interrupted` 
 - `tier` = the candidate's `scoreTier`, else `serviceTier`, else `default` (this is not the `--tier` permission tier).
 
 `decision.recommended.executor` carries exactly these four values: copy them into the record and add a `site`.
+
+On write, `record` and `dispatch_record` warn (and still write) when `provider` is a configured instance id whose score provider differs, or matches neither a score provider nor an `aliases.provider` key.
 
 ```json
 {

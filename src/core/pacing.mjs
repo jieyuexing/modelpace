@@ -447,10 +447,10 @@ export function evaluateInstanceCandidate({
     const isLong = (win.windowDurationMins !== null && win.windowDurationMins >= 1440) || win.kind === 'weekly' || win.kind === 'monthly';
     if (isLong && win.remainingTimePercent !== null) {
       const balance = win.creditAdjustedBalancePercent ?? win.paceBalancePercent;
-      const lagging = task === 'long' ? balance < 0 : balance < -margin;
-      const floor = task === 'long'
-        ? win.remainingTimePercent
-        : Math.max(0, win.remainingTimePercent - margin);
+      // long 任务用一半容差：仍比普通任务严，但不会在周初只超前零点几个点就全部拦下
+      const allowed = task === 'long' ? margin / 2 : margin;
+      const lagging = balance < -allowed;
+      const floor = Math.max(0, win.remainingTimePercent - allowed);
       if (rem === 0 || lagging) {
         const state = rem === 0 ? 'exhausted' : 'low';
         blockers.push({

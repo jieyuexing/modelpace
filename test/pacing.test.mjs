@@ -75,39 +75,37 @@ test('short window guard & secondary overflow cap', () => {
   assert.equal(overflowEval.eligible, false);
 });
 
-test('Even Pace gates long tasks strictly (balance >= 0) and normal tasks with margin (-10)', () => {
-  // 84h left out of 168h => remainingTimePercent = 50%
-  // effectiveRemaining = 45% => paceBalance = -5% (ok for slice, blocked for long)
-  const instance = {
-    instanceId: 'claude',
-    driver: 'claudeAgent',
-    enabled: true,
-    status: 'ready',
-    checkedAt: new Date(NOW - 60_000).toISOString(),
-    windows: [
-      { id: 'five_hour', kind: 'session', usedPercent: 10, remainingPercent: 90, resetsAt: hoursLater(4), windowDurationMins: 300 },
-      { id: 'seven_day', kind: 'weekly', usedPercent: 55, remainingPercent: 45, resetsAt: hoursLater(84), windowDurationMins: 10080 },
-    ],
-    resetCredits: null,
-    budget: null,
-  };
-
-  const sliceEval = evaluateInstanceCandidate({
-    instance,
+test('Even Pace gives long tasks half the margin (-5) and normal tasks the full margin (-10)', () => {
+  // 84h left out of 168h => remainingTimePercent = 50%; paceBalance = remaining - 50
+  const evaluate = (remaining, task) => evaluateInstanceCandidate({
+    instance: {
+      instanceId: 'claude',
+      driver: 'claudeAgent',
+      enabled: true,
+      status: 'ready',
+      checkedAt: new Date(NOW - 60_000).toISOString(),
+      windows: [
+        { id: 'five_hour', kind: 'session', usedPercent: 10, remainingPercent: 90, resetsAt: hoursLater(4), windowDurationMins: 300 },
+        { id: 'seven_day', kind: 'weekly', usedPercent: 100 - remaining, remainingPercent: remaining, resetsAt: hoursLater(84), windowDurationMins: 10080 },
+      ],
+      resetCredits: null,
+      budget: null,
+    },
     candidate: { model: 'claude-sonnet-4-5' },
-    request: { task: 'slice' },
+    request: { task },
     now: NOW,
   });
-  assert.equal(sliceEval.quotaState, 'available');
 
-  const longEval = evaluateInstanceCandidate({
-    instance,
-    candidate: { model: 'claude-sonnet-4-5' },
-    request: { task: 'long' },
-    now: NOW,
-  });
-  assert.equal(longEval.quotaState, 'low');
-  assert.equal(longEval.eligible, false);
+  // -4：普通与 long 都放行（旧版 long 零容差会拦）
+  assert.equal(evaluate(46, 'slice').quotaState, 'available');
+  assert.equal(evaluate(46, 'long').quotaState, 'available');
+  // -6：普通放行，long 拦下
+  assert.equal(evaluate(44, 'slice').quotaState, 'available');
+  const longLow = evaluate(44, 'long');
+  assert.equal(longLow.quotaState, 'low');
+  assert.equal(longLow.eligible, false);
+  // -11：都拦
+  assert.equal(evaluate(39, 'slice').quotaState, 'low');
 });
 
 test('reset credits provide credit_low / credit_redeem and skip near natural reset', () => {

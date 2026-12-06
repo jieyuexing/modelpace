@@ -216,6 +216,7 @@ export async function runCli(
       scoresFile: opts.scores,
       env,
       config: policy.scoring,
+      instances: policy.instances,
     });
     if (format === 'json') {
       write(JSON.stringify(result, null, 2) + '\n');

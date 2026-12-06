@@ -189,6 +189,7 @@ export async function handleToolCall(name, args = {}, { env = process.env, now =
       scoresFile: args.scoresPath,
       env,
       config: policy.scoring,
+      instances: policy.instances,
     });
   }
 

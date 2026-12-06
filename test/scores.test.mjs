@@ -335,6 +335,31 @@ test('formatDispatchScores appends abort and cancel notes only when present', ()
   assert.match(formatDispatchScores(summarizeDispatchScores(cancelled), { lang: 'zh' }).at(-1), /试用样本不足 n=0，取消 1$/);
 });
 
+test('executor.provider 按实例表告警：实例 id 与记分名不同、未配置名；不传实例表不检查', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'modelpace-provider-'));
+  const scoresFile = path.join(tmpDir, 'scores.jsonl');
+  const instances = {
+    antigravity: { driver: 'antigravity', scoreProvider: 'antigravity-ultra' },
+    antigravity_2: { driver: 'antigravity', scoreProvider: 'antigravity-pro' },
+    claudeAgent: { driver: 'claudeAgent', scoreProvider: 'claude' },
+  };
+  const config = { aliases: { provider: { 'antigravity-ultra': 'antigravity', 'antigravity-pro': 'antigravity' }, tier: {} } };
+  const write = (provider, taskId) => appendDispatchRecord(
+    makeRecord({ taskId, executor: { provider, model: 'gemini-4-neon', effort: 'high', tier: 'default', site: 'local' } }),
+    { scoresFile, config, instances },
+  ).warnings;
+  try {
+    assert.deepEqual(write('antigravity-ultra', 'ok-ultra'), []);
+    assert.deepEqual(write('antigravity-pro', 'ok-pro'), []);
+    assert.match(write('antigravity', 'ultra-instance-id')[0], /instance id; record its score provider "antigravity-ultra"/);
+    assert.match(write('antigravity_2', 'pro-instance-id')[0], /score provider "antigravity-pro"/);
+    assert.match(write('antigravty-ultra', 'typo')[0], /not a configured score provider/);
+    assert.deepEqual(appendDispatchRecord(makeRecord({ taskId: 'no-instances' }), { scoresFile, config }).warnings, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('executedModel: optional validation, mismatch warning, alias normalization, and legacy ledger fixture', () => {
   assert.doesNotThrow(() => validateDispatchRecord(makeRecord()));
   assert.doesNotThrow(() => validateDispatchRecord(makeRecord({ executedModel: null })));

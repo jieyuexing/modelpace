@@ -190,6 +190,21 @@ function checkExecutedModelMismatch(record, config = {}) {
   ];
 }
 
+// 与 plan 同口径：记分名 = scoreProvider，否则 driver，否则实例 id。只告警不拒收。
+function checkProviderName(record, instances, config = {}) {
+  if (!isObject(instances) || Object.keys(instances).length === 0) return [];
+  const provider = record.executor.provider;
+  const scoreName = (id, inst) => inst.scoreProvider ?? inst.driver ?? id;
+  if (isObject(instances[provider])) {
+    const expected = scoreName(provider, instances[provider]);
+    if (expected === provider) return [];
+    return [`executor.provider "${provider}" is an instance id; record its score provider "${expected}" (copy recommended.executor from the plan).`];
+  }
+  const known = new Set(Object.entries(instances).map(([id, inst]) => scoreName(id, inst)));
+  if (known.has(provider) || Object.hasOwn(config.aliases?.provider ?? {}, provider)) return [];
+  return [`executor.provider "${provider}" is not a configured score provider (${[...known].join(', ')}); copy recommended.executor from the plan.`];
+}
+
 export function appendDispatchRecord(record, options = {}) {
   const config = options.config ?? {};
   validateDispatchRecord(record, config);
@@ -201,7 +216,7 @@ export function appendDispatchRecord(record, options = {}) {
       `Invalid dispatch record: durationMin cannot be null unless provider (${record.executor.provider}) is listed in durationUnreadableProviders`,
     );
   }
-  const warnings = checkExecutedModelMismatch(record, config);
+  const warnings = [...checkProviderName(record, options.instances, config), ...checkExecutedModelMismatch(record, config)];
   const file = resolveScoresFile(options);
   const dir = path.dirname(file);
   // 只对本次新建的目录收紧权限（mkdir 的 mode 受 umask 影响，故不依赖它），已存在的目录保持原样。
