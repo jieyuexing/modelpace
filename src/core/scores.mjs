@@ -389,7 +389,8 @@ export function summarizeDispatchScores(records, config = {}) {
     if (record.quotaDelta !== null) cell.quotaDeltas.push(record.quotaDelta);
 
     const aliasedProvider = aliases?.provider?.[record.executor.provider] ?? record.executor.provider;
-    const weekly = pricing.weeklyByProvider[aliasedProvider] ?? pricing.weeklyByProvider[record.executor.provider];
+    // 价格按账号算：别名只合并成绩，原名有自己的月价时用原名（例如 Ultra 与 Pro 并成一格但月价不同）
+    const weekly = pricing.weeklyByProvider[record.executor.provider] ?? pricing.weeklyByProvider[aliasedProvider];
     if (weekly !== undefined && record.quotaDelta !== null) {
       cell.costs.push((record.quotaDelta / 100) * weekly);
     }

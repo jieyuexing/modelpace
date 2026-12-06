@@ -76,7 +76,7 @@ Candidates are tried in `priority` order (default: array order). Each one target
 | `aliases` | `provider: { claudeAgent: claude }`, `tier: { "-": default }` | Maps spellings to one identity; `model` and `effort` aliases are allowed too. |
 | `durationUnreadableProviders` | `[]` | Providers whose records may have `durationMin: null`. |
 | `rejectRules`, `disabledProviders` | `[]` | Reject records matching `{ providerIn, providerNotIn, siteContains, modelIn, tierIn, reason }`. |
-| `pricing` | `{ currency: "USD", ... }` | `monthlyPrice` per score provider, used for nominal cost per run. |
+| `pricing` | `{ currency: "USD", ... }` | `monthlyPrice` per provider, used for nominal cost per run. A record is priced by its own `executor.provider` first, then by its alias, so accounts merged by `aliases.provider` keep their own prices. |
 
 ## Record (one JSON object per ledger line)
 

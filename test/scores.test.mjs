@@ -183,6 +183,23 @@ test('summarizeDispatchScores and rankDispatchScores handle aliases and multi-cu
   assert.ok(Math.abs(claudeCell.costMedian - (0.04 * 200 * 12) / 52) < 1e-4);
 });
 
+test('别名合并成绩但不合并价格：原名有月价时按原名算成本', () => {
+  const records = Array.from({ length: 2 }, (_, i) =>
+    makeRecord({
+      taskId: `u-${i}`,
+      executor: { provider: 'antigravity-ultra', model: 'gemini-4-neon', effort: 'high', tier: 'default', site: 'local' },
+      durationMin: 5,
+      quotaDelta: 1,
+    }),
+  );
+  const config = {
+    aliases: { provider: { 'antigravity-ultra': 'antigravity' }, tier: {} },
+    pricing: { currency: 'USD', monthlyPrice: { antigravity: { usd: 10 }, 'antigravity-ultra': { usd: 100 } } },
+  };
+  const cell = summarizeDispatchScores(records, config).cells.find((c) => c.identity === 'antigravity/gemini-4-neon/high/default');
+  assert.ok(Math.abs(cell.costMedian - (0.01 * 100 * 12) / 52) < 1e-6);
+});
+
 test('账本路径：--scores / MODELPACE_SCORES 优先，其余落到用户数据目录', () => {
   const cwd = process.cwd();
   assert.equal(resolveScoresFile({ scoresFile: 'a.jsonl', env: { MODELPACE_SCORES: 'b.jsonl' } }), path.resolve(cwd, 'a.jsonl'));
