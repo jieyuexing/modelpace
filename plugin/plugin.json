@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "modelpace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Quota pacing, local Speed leaderboard and acceptance scores for T3 Code, as read-only services and a side-panel dashboard.",
   "license": "MIT",
   "keywords": ["dispatch", "quota", "speed", "t3-code"],

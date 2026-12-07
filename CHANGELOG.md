@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-07
 
+- Pacing & scoring fixes:
+  - Halved Even Pace tolerance for `long` tasks and added provider validation against the configured instance map in `scores`.
+  - Model/provider aliases now merge scoring cells only, while monthly cost remains attributed to the original recorded account.
+  - Added optional `outcome` and `abortReason` fields to ledger records so cancelled/aborted runs do not penalize pass rates; added optional prompt cache hit rate tracking (`speed`, dashboard, and share image).
+- Normalized `package.json` `bin` paths (removing leading `./`) to eliminate npm publish warnings.
 - Speed scanner fixes found by comparing against real logs (the incremental cache is rebuilt once, cache version 3):
   - Codex: in current rollouts the `token_count` of a request is written after the tool output that starts the next one. Settling it wiped that start, so almost every request after the first in a turn went untimed. The start is now bound to a request at its first output item, and settling clears only the bound span.
   - Claude Code: a message whose content blocks are separated by tool-result lines was timed once per run of lines (too many requests, some with a too-short span). It is now one request per `message.id`, from the last user entry before its first block to its last block.

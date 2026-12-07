@@ -1,6 +1,6 @@
 {
   "name": "modelpace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Quota-paced multi-model dispatch engine for T3 Code (CLI, MCP, Agent Skill)",
   "license": "MIT",
   "type": "module",
