@@ -7,6 +7,7 @@ export const DEFAULT_PACING_CONFIG = Object.freeze({
   shortWindowMaxUsedPercent: 90,
   recheckAfterMinutes: 15,
   maxSnapshotAgeMinutes: 15,
+  unavailableRetryCooldownMinutes: 3,
   resetCredit: {
     skipIfResetWithinHours: 6,
     expiryWarnHours: 72,
@@ -20,7 +21,7 @@ export const DEFAULT_PACING_CONFIG = Object.freeze({
 
 const isPercent = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
 
-function parseTimestampMs(value) {
+export function parseTimestampMs(value) {
   if (value == null) return null;
   if (typeof value === 'number' && Number.isFinite(value)) {
     const ms = value < 1e12 ? value * 1000 : value;

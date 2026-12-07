@@ -10,7 +10,7 @@ import {
   unwrapRpcExit,
   validateT3ServerConfig,
 } from './t3-rpc.mjs';
-import { DEFAULT_PACING_CONFIG, evaluateFreshness } from '../core/pacing.mjs';
+import { DEFAULT_PACING_CONFIG, evaluateFreshness, parseTimestampMs } from '../core/pacing.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -133,14 +133,31 @@ function policyInstanceIds(policy) {
   return ids.size > 0 ? ids : null;
 }
 
-function isQuotaRefreshCandidate(provider, policy, knownIds) {
+function isRetryableUnavailableProbe(subject) {
+  const unavailable = subject?.usageLimits?.unavailable;
+  if (!unavailable || typeof unavailable !== 'object') return false;
+  if (unavailable.reason === 'probeFailed') return true;
+  return (
+    subject.driver === 'antigravity' &&
+    subject.auth?.status === 'authenticated' &&
+    unavailable.reason === 'unsupported' &&
+    /sign in/i.test(unavailable.message ?? '')
+  );
+}
+
+function isRefreshEligibleProvider(provider, policy, knownIds) {
   const id = typeof provider?.instanceId === 'string' ? provider.instanceId.trim() : '';
   if (!id) return false;
   if (provider.enabled === false || provider.installed === false) return false;
   if (provider.auth?.status === 'unauthenticated') return false;
-  if (provider.usageLimits?.unavailable?.reason === 'unsupported') return false;
   if (policy?.instances?.[id]?.enabled === false) return false;
   if (knownIds !== null && !knownIds.has(id)) return false;
+  return true;
+}
+
+function isRefreshEligibleSourceAccount(key, policy, knownIds) {
+  if (policy?.instances?.[key]?.enabled === false) return false;
+  if (knownIds !== null && !knownIds.has(key)) return false;
   return true;
 }
 
@@ -149,35 +166,89 @@ function isQuotaMissingOrStale(usageLimits, nowMs, maxSnapshotAgeMinutes) {
   return freshness === 'unknown' || freshness === 'stale';
 }
 
+function isUnavailableCooldownElapsed(usageLimits, nowMs, cooldownMs) {
+  const checkedAtMs = parseTimestampMs(usageLimits?.checkedAt);
+  return checkedAtMs === null || Number.isNaN(checkedAtMs) || nowMs - checkedAtMs >= cooldownMs;
+}
+
+function classifyRefreshNeed(subject, nowMs, maxAgeMinutes, cooldownMs) {
+  const usageLimits = subject?.usageLimits;
+  if (usageLimits?.unavailable) {
+    if (!isRetryableUnavailableProbe(subject)) return null;
+    if (!isUnavailableCooldownElapsed(usageLimits, nowMs, cooldownMs)) return null;
+    return { kind: 'unavailable', initialCheckedAt: usageLimits.checkedAt ?? null };
+  }
+  if (isQuotaMissingOrStale(usageLimits, nowMs, maxAgeMinutes)) {
+    return { kind: 'stale', initialCheckedAt: null };
+  }
+  return null;
+}
+
 function findStaleRefreshPlan(config, policy, nowMs) {
   const maxAge = policy?.pacing?.maxSnapshotAgeMinutes ?? DEFAULT_PACING_CONFIG.maxSnapshotAgeMinutes;
+  const rawCooldown = policy?.pacing?.unavailableRetryCooldownMinutes;
+  const cooldownMinutes = Number.isFinite(rawCooldown) && rawCooldown >= 0
+    ? rawCooldown
+    : DEFAULT_PACING_CONFIG.unavailableRetryCooldownMinutes;
+  const cooldownMs = cooldownMinutes * 60_000;
   const knownIds = policyInstanceIds(policy);
   const staleProviderIds = [];
+  const unavailableRetryInitialCheckedAt = new Map();
+
   for (const provider of config.providers ?? []) {
-    if (!isQuotaRefreshCandidate(provider, policy, knownIds)) continue;
-    if (isQuotaMissingOrStale(provider.usageLimits, nowMs, maxAge)) {
-      staleProviderIds.push(provider.instanceId.trim());
+    if (!isRefreshEligibleProvider(provider, policy, knownIds)) continue;
+    const id = provider.instanceId.trim();
+    const need = classifyRefreshNeed(provider, nowMs, maxAge, cooldownMs);
+    if (!need) continue;
+    staleProviderIds.push(id);
+    if (need.kind === 'unavailable') {
+      unavailableRetryInitialCheckedAt.set(`provider:${id}`, need.initialCheckedAt);
     }
   }
+
   const staleSourceAccountKeys = [];
   for (const source of Array.isArray(config.usageLimitSources) ? config.usageLimitSources : []) {
     if (!source || typeof source.id !== 'string') continue;
     for (const account of Array.isArray(source.accounts) ? source.accounts : []) {
       if (!account || typeof account.id !== 'string') continue;
       const key = `${source.id}:${account.id}`;
-      if (policy?.instances?.[key]?.enabled === false) continue;
-      if (knownIds !== null && !knownIds.has(key)) continue;
-      if (account.usageLimits?.unavailable?.reason === 'unsupported') continue;
-      if (isQuotaMissingOrStale(account.usageLimits, nowMs, maxAge)) {
-        staleSourceAccountKeys.push(key);
+      if (!isRefreshEligibleSourceAccount(key, policy, knownIds)) continue;
+      const need = classifyRefreshNeed(account, nowMs, maxAge, cooldownMs);
+      if (!need) continue;
+      staleSourceAccountKeys.push(key);
+      if (need.kind === 'unavailable') {
+        unavailableRetryInitialCheckedAt.set(`source:${key}`, need.initialCheckedAt);
       }
     }
   }
+
   return {
     staleProviderIds,
     staleSourceAccountKeys,
+    unavailableRetryInitialCheckedAt,
     needsGlobalRefresh: staleSourceAccountKeys.length > 0,
   };
+}
+
+function isTargetSettled(subject, targetKey, plan, nowMs, maxAgeMinutes) {
+  if (!subject) return true;
+  if (plan.unavailableRetryInitialCheckedAt.has(targetKey)) {
+    const initialCheckedAt = plan.unavailableRetryInitialCheckedAt.get(targetKey);
+    const currentCheckedAt = subject.usageLimits?.checkedAt ?? null;
+    // 因 unavailable 触发的实时重探只要时间戳刷新（无论恢复或继续失败）即立即退出等待，避免白等总超时。
+    if (currentCheckedAt !== initialCheckedAt) return true;
+    if (!subject.usageLimits?.unavailable && !isQuotaMissingOrStale(subject.usageLimits, nowMs, maxAgeMinutes)) {
+      return true;
+    }
+    if (subject.usageLimits?.unavailable && !isRetryableUnavailableProbe(subject)) {
+      return true;
+    }
+    return false;
+  }
+  if (subject.usageLimits?.unavailable && !isRetryableUnavailableProbe(subject)) {
+    return true;
+  }
+  return !isQuotaMissingOrStale(subject.usageLimits, nowMs, maxAgeMinutes);
 }
 
 function collectSettledTargets(config, plan, policy, nowMs) {
@@ -190,9 +261,14 @@ function collectSettledTargets(config, plan, policy, nowMs) {
       .map((p) => [p.instanceId.trim(), p]),
   );
   for (const id of plan.staleProviderIds) {
+    const targetKey = `provider:${id}`;
     const provider = byId.get(id);
-    if (!provider || !isQuotaRefreshCandidate(provider, policy, knownIds) || !isQuotaMissingOrStale(provider.usageLimits, nowMs, maxAge)) {
-      settled.add(`provider:${id}`);
+    if (
+      !provider ||
+      !isRefreshEligibleProvider(provider, policy, knownIds) ||
+      isTargetSettled(provider, targetKey, plan, nowMs, maxAge)
+    ) {
+      settled.add(targetKey);
     }
   }
   if (plan.staleSourceAccountKeys.length > 0) {
@@ -203,14 +279,14 @@ function collectSettledTargets(config, plan, policy, nowMs) {
       }
     }
     for (const key of plan.staleSourceAccountKeys) {
+      const targetKey = `source:${key}`;
       const account = byKey.get(key);
       if (
         !account ||
-        policy?.instances?.[key]?.enabled === false ||
-        account.usageLimits?.unavailable?.reason === 'unsupported' ||
-        !isQuotaMissingOrStale(account.usageLimits, nowMs, maxAge)
+        !isRefreshEligibleSourceAccount(key, policy, knownIds) ||
+        isTargetSettled(account, targetKey, plan, nowMs, maxAge)
       ) {
-        settled.add(`source:${key}`);
+        settled.add(targetKey);
       }
     }
   }
@@ -329,8 +405,9 @@ async function refreshStaleTargets({
 
 /**
  * 零配置连接本机 T3 Code：经官方 CLI 签发 2 分钟、仅含 orchestration:read 的会话令牌，拉取 server.getConfig；
- * 仅当显式传入 refreshTimeoutMs > 0 且存在启用实例的额度缺失或过期时，才调用 server.refreshProviders 并轮询 server.getConfig
- * （全部变新、至少一个变新且随后 10 秒无新变新、或到达上限即停；刷新/轮询出错返回最后一次成功读到的配置），
+ * 仅当显式传入 refreshTimeoutMs > 0 且存在启用实例的额度缺失、过期或命中可重试的 unavailable 探针（超出冷却期）时，
+ * 才调用 server.refreshProviders 并轮询 server.getConfig
+ * （全部完成、至少一个完成且随后 10 秒无新进展、或到达上限即停；刷新/轮询出错返回最后一次成功读到的配置），
  * 无论成败都吊销该会话。不读取任何凭据或 auth 缓存文件。
  */
 export async function fetchT3AutoConfig({

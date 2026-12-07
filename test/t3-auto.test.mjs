@@ -790,3 +790,443 @@ test('CLI --t3-refresh-timeout, MCP t3RefreshTimeoutSeconds, and MODELPACE_T3_RE
     sandbox.cleanup();
   }
 });
+
+test('probeFailed past 3-minute cooldown triggers refresh and settles immediately once valid windows arrive', async () => {
+  const sandbox = makeSandbox();
+  const baseFresh = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:01:00.000Z', // 4m ago (< 15m stale, >= 3m cooldown)
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+  const probeFailedPayload = {
+    providers: [
+      {
+        ...baseFresh.providers[0],
+        usageLimits: {
+          checkedAt: '2026-11-23T07:01:00.000Z',
+          windows: [],
+          unavailable: { reason: 'probeFailed', message: 'Temporary probe timeout' },
+        },
+      },
+      baseFresh.providers[1],
+      baseFresh.providers[2],
+    ],
+  };
+  const recoveredPayload = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:04:55.000Z',
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+
+  let refreshed = false;
+  let pollsAfterRefresh = 0;
+  let virtualMs = 0;
+  const server = await startMockT3Server({
+    expectedToken: TOKEN,
+    onRefreshProviders: () => {
+      refreshed = true;
+      virtualMs += 500;
+      return { providers: [] };
+    },
+    getServerConfig: () => {
+      if (!refreshed) return probeFailedPayload;
+      pollsAfterRefresh += 1;
+      return pollsAfterRefresh >= 2 ? recoveredPayload : probeFailedPayload;
+    },
+  });
+
+  try {
+    sandbox.writeRuntime(server.origin);
+    const config = await fetchT3AutoConfig({
+      env: sandbox.env,
+      homeDir: sandbox.dir,
+      policy: REFRESH_POLICY,
+      now: () => NOW,
+      monotonicNow: () => virtualMs,
+      sleep: async (ms) => {
+        virtualMs += ms;
+      },
+      refreshTimeoutMs: 40_000,
+      pollIntervalMs: 1_000,
+    });
+
+    const refreshCalls = server.requests.filter((r) => r.tag === 'server.refreshProviders');
+    assert.deepEqual(refreshCalls.map((r) => r.payload.instanceId), ['antigravity']);
+    assert.equal(server.requests.filter((r) => r.tag === 'server.getConfig').length, 3);
+    assert.equal(virtualMs, 1_500);
+    assert.equal(config.providers[0].usageLimits.unavailable, undefined);
+    assert.equal(config.providers[0].usageLimits.windows.length, 2);
+
+    const decision = decideDispatch({
+      snapshot: normalizeT3ConfigToSnapshot(config, NOW),
+      policy: REFRESH_POLICY,
+      request: { task: 'slice' },
+      now: NOW,
+    });
+    assert.equal(decision.action, 'run');
+    assert.equal(decision.recommended.instanceId, 'antigravity');
+  } finally {
+    await server.close();
+    sandbox.cleanup();
+  }
+});
+
+test('probeFailed within 3-minute cooldown skips refresh with zero extra RPCs or wait', async () => {
+  const sandbox = makeSandbox();
+  const baseFresh = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:03:00.000Z', // 2m ago (< 3m cooldown)
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+  const cooldownPayload = {
+    providers: [
+      {
+        ...baseFresh.providers[0],
+        usageLimits: {
+          checkedAt: '2026-11-23T07:03:00.000Z',
+          windows: [],
+          unavailable: { reason: 'probeFailed', message: 'Temporary probe timeout' },
+        },
+      },
+      baseFresh.providers[1],
+      baseFresh.providers[2],
+    ],
+  };
+
+  let virtualMs = 0;
+  const server = await startMockT3Server({ expectedToken: TOKEN, serverConfigPayload: cooldownPayload });
+  try {
+    sandbox.writeRuntime(server.origin);
+    const config = await fetchT3AutoConfig({
+      env: sandbox.env,
+      homeDir: sandbox.dir,
+      policy: REFRESH_POLICY,
+      now: () => NOW,
+      monotonicNow: () => virtualMs,
+      sleep: async (ms) => {
+        virtualMs += ms;
+      },
+      refreshTimeoutMs: 40_000,
+      pollIntervalMs: 1_000,
+    });
+    assert.deepEqual(server.requests.map((r) => r.tag), ['server.getConfig']);
+    assert.equal(virtualMs, 0);
+    assert.equal(config.providers[0].usageLimits.unavailable.reason, 'probeFailed');
+  } finally {
+    await server.close();
+    sandbox.cleanup();
+  }
+});
+
+test('antigravity authenticated sign-in unsupported past cooldown refreshes and settles immediately when checkedAt updates even if still failing', async () => {
+  const sandbox = makeSandbox();
+  const baseFresh = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:01:00.000Z',
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+  const initialSignInFalseUnsupported = {
+    providers: [
+      {
+        ...baseFresh.providers[0],
+        driver: 'antigravity',
+        auth: { status: 'authenticated', label: 'Ultra' },
+        usageLimits: {
+          checkedAt: '2026-11-23T07:01:00.000Z',
+          windows: [],
+          unavailable: { reason: 'unsupported', message: 'Sign in with Google to view quota' },
+        },
+      },
+      baseFresh.providers[1],
+      baseFresh.providers[2],
+    ],
+  };
+  const updatedStillFailing = {
+    providers: [
+      {
+        ...baseFresh.providers[0],
+        driver: 'antigravity',
+        auth: { status: 'authenticated', label: 'Ultra' },
+        usageLimits: {
+          checkedAt: '2026-11-23T07:04:55.000Z',
+          windows: [],
+          unavailable: { reason: 'unsupported', message: 'Please sign in to Antigravity' },
+        },
+      },
+      baseFresh.providers[1],
+      baseFresh.providers[2],
+    ],
+  };
+
+  let refreshed = false;
+  let pollsAfterRefresh = 0;
+  let virtualMs = 0;
+  const server = await startMockT3Server({
+    expectedToken: TOKEN,
+    onRefreshProviders: () => {
+      refreshed = true;
+      virtualMs += 500;
+      return { providers: [] };
+    },
+    getServerConfig: () => {
+      if (!refreshed) return initialSignInFalseUnsupported;
+      pollsAfterRefresh += 1;
+      return pollsAfterRefresh >= 2 ? updatedStillFailing : initialSignInFalseUnsupported;
+    },
+  });
+
+  try {
+    sandbox.writeRuntime(server.origin);
+    const config = await fetchT3AutoConfig({
+      env: sandbox.env,
+      homeDir: sandbox.dir,
+      policy: REFRESH_POLICY,
+      now: () => NOW,
+      monotonicNow: () => virtualMs,
+      sleep: async (ms) => {
+        virtualMs += ms;
+      },
+      refreshTimeoutMs: 40_000,
+      pollIntervalMs: 1_000,
+    });
+
+    const refreshCalls = server.requests.filter((r) => r.tag === 'server.refreshProviders');
+    assert.deepEqual(refreshCalls.map((r) => r.payload.instanceId), ['antigravity']);
+    assert.equal(server.requests.filter((r) => r.tag === 'server.getConfig').length, 3);
+    assert.equal(virtualMs, 1_500);
+    assert.equal(config.providers[0].usageLimits.checkedAt, '2026-11-23T07:04:55.000Z');
+
+    // Immediately rejects antigravity and falls back to claudeAgent without stalling
+    const decision = decideDispatch({
+      snapshot: normalizeT3ConfigToSnapshot(config, NOW),
+      policy: REFRESH_POLICY,
+      request: { task: 'slice' },
+      now: NOW,
+    });
+    assert.equal(decision.action, 'run');
+    assert.equal(decision.recommended.instanceId, 'claudeAgent');
+
+    // Missing checkedAt on Antigravity sign-in false unsupported also triggers refresh and settles when checkedAt appears
+    refreshed = false;
+    pollsAfterRefresh = 0;
+    virtualMs = 0;
+    server.requests.length = 0;
+    const missingCheckedAtPayload = {
+      providers: [
+        {
+          ...initialSignInFalseUnsupported.providers[0],
+          usageLimits: {
+            windows: [],
+            unavailable: { reason: 'unsupported', message: 'please sign in' },
+          },
+        },
+        baseFresh.providers[1],
+        baseFresh.providers[2],
+      ],
+    };
+    const server2 = await startMockT3Server({
+      expectedToken: TOKEN,
+      onRefreshProviders: () => {
+        refreshed = true;
+        return { providers: [] };
+      },
+      getServerConfig: () => (refreshed ? updatedStillFailing : missingCheckedAtPayload),
+    });
+    try {
+      sandbox.writeRuntime(server2.origin);
+      const cfg2 = await fetchT3AutoConfig({
+        env: sandbox.env,
+        homeDir: sandbox.dir,
+        policy: REFRESH_POLICY,
+        now: () => NOW,
+        monotonicNow: () => virtualMs,
+        sleep: async (ms) => {
+          virtualMs += ms;
+        },
+        refreshTimeoutMs: 40_000,
+        pollIntervalMs: 1_000,
+      });
+      assert.equal(virtualMs, 0);
+      assert.equal(server2.requests.filter((r) => r.tag === 'server.refreshProviders').length, 1);
+      assert.equal(cfg2.providers[0].usageLimits.checkedAt, '2026-11-23T07:04:55.000Z');
+    } finally {
+      await server2.close();
+    }
+  } finally {
+    await server.close();
+    sandbox.cleanup();
+  }
+});
+
+test('non-retryable unsupported providers and exhausted windows never trigger server.refreshProviders', async () => {
+  const sandbox = makeSandbox();
+  const baseFresh = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:04:00.000Z',
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+  const customPolicy = normalizePolicy({
+    ...REFRESH_POLICY,
+    instances: {
+      antigravity: { driver: 'antigravity', enabled: true },
+      claudeAgent: { driver: 'claudeAgent', enabled: true },
+      codex: { driver: 'codex', enabled: true },
+    },
+  });
+
+  const cases = [
+    {
+      label: 'antigravity unauthenticated with sign-in message',
+      providers: [
+        {
+          ...baseFresh.providers[0],
+          auth: { status: 'unauthenticated' },
+          usageLimits: {
+            checkedAt: '2026-11-23T06:00:00.000Z',
+            windows: [],
+            unavailable: { reason: 'unsupported', message: 'Sign in with Google...' },
+          },
+        },
+        baseFresh.providers[1],
+        { ...baseFresh.providers[2], usageLimits: { checkedAt: '2026-11-23T07:04:00.000Z', windows: [] } },
+      ],
+    },
+    {
+      label: 'antigravity non-sign-in unsupported (Update Antigravity...)',
+      providers: [
+        {
+          ...baseFresh.providers[0],
+          auth: { status: 'authenticated' },
+          usageLimits: {
+            checkedAt: '2026-11-23T06:00:00.000Z',
+            windows: [],
+            unavailable: { reason: 'unsupported', message: 'Update Antigravity to view usage' },
+          },
+        },
+        baseFresh.providers[1],
+        { ...baseFresh.providers[2], usageLimits: { checkedAt: '2026-11-23T07:04:00.000Z', windows: [] } },
+      ],
+    },
+    {
+      label: 'other driver unsupported even with sign-in message',
+      providers: [
+        baseFresh.providers[0],
+        baseFresh.providers[1],
+        {
+          ...baseFresh.providers[2],
+          driver: 'codex',
+          auth: { status: 'authenticated' },
+          usageLimits: {
+            checkedAt: '2026-11-23T06:00:00.000Z',
+            windows: [],
+            unavailable: { reason: 'unsupported', message: 'Sign in required' },
+          },
+        },
+      ],
+    },
+    {
+      label: 'exhausted quota with fresh checkedAt and no unavailable error',
+      providers: [
+        {
+          ...baseFresh.providers[0],
+          usageLimits: {
+            checkedAt: '2026-11-23T07:04:00.000Z',
+            windows: [
+              { id: 'gemini-5h', kind: 'session', label: 'Gemini 5h', usedPercent: 100, resetsAt: '2026-11-23T11:00:00.000Z', windowDurationMins: 300 },
+              { id: 'gemini-weekly', kind: 'weekly', label: 'Gemini Weekly', usedPercent: 100, resetsAt: '2026-11-28T07:00:00.000Z', windowDurationMins: 10080 },
+            ],
+          },
+        },
+        baseFresh.providers[1],
+        { ...baseFresh.providers[2], usageLimits: { checkedAt: '2026-11-23T07:04:00.000Z', windows: [] } },
+      ],
+    },
+  ];
+
+  let currentPayload = cases[0];
+  const server = await startMockT3Server({
+    expectedToken: TOKEN,
+    getServerConfig: () => currentPayload,
+  });
+
+  try {
+    sandbox.writeRuntime(server.origin);
+    for (const c of cases) {
+      currentPayload = { providers: c.providers };
+      server.requests.length = 0;
+      await fetchT3AutoConfig({
+        env: sandbox.env,
+        homeDir: sandbox.dir,
+        policy: customPolicy,
+        now: () => NOW,
+        refreshTimeoutMs: 40_000,
+        pollIntervalMs: 1_000,
+      });
+      assert.deepEqual(
+        server.requests.map((r) => r.tag),
+        ['server.getConfig'],
+        `Expected no refresh for case: ${c.label}`,
+      );
+    }
+  } finally {
+    await server.close();
+    sandbox.cleanup();
+  }
+});
+
+test('pacing.unavailableRetryCooldownMinutes customizes retry cooldown and rejects negative values', async () => {
+  assert.throws(
+    () => normalizePolicy({ ...REFRESH_POLICY, pacing: { unavailableRetryCooldownMinutes: -1 } }),
+    /pacing\.unavailableRetryCooldownMinutes must be >= 0/,
+  );
+
+  const sandbox = makeSandbox();
+  const shortCooldownPolicy = normalizePolicy({
+    ...REFRESH_POLICY,
+    pacing: { unavailableRetryCooldownMinutes: 1 },
+  });
+  const baseFresh = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:03:30.000Z', // 90s ago (> 1m custom cooldown, < 3m default)
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+  const failingPayload = {
+    providers: [
+      {
+        ...baseFresh.providers[0],
+        usageLimits: {
+          checkedAt: '2026-11-23T07:03:30.000Z',
+          windows: [],
+          unavailable: { reason: 'probeFailed', message: 'Temporary probe timeout' },
+        },
+      },
+      baseFresh.providers[1],
+      baseFresh.providers[2],
+    ],
+  };
+  const recoveredPayload = makeConfigSnapshot({
+    antigravityCheckedAt: '2026-11-23T07:04:55.000Z',
+    claudeCheckedAt: '2026-11-23T07:04:00.000Z',
+  });
+
+  let refreshed = false;
+  const server = await startMockT3Server({
+    expectedToken: TOKEN,
+    onRefreshProviders: () => {
+      refreshed = true;
+      return { providers: [] };
+    },
+    getServerConfig: () => (refreshed ? recoveredPayload : failingPayload),
+  });
+
+  try {
+    sandbox.writeRuntime(server.origin);
+    const config = await fetchT3AutoConfig({
+      env: sandbox.env,
+      homeDir: sandbox.dir,
+      policy: shortCooldownPolicy,
+      now: () => NOW,
+      refreshTimeoutMs: 40_000,
+      pollIntervalMs: 1_000,
+    });
+    assert.equal(server.requests.filter((r) => r.tag === 'server.refreshProviders').length, 1);
+    assert.equal(config.providers[0].usageLimits.checkedAt, '2026-11-23T07:04:55.000Z');
+  } finally {
+    await server.close();
+    sandbox.cleanup();
+  }
+});

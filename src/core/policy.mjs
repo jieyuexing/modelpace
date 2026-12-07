@@ -4,6 +4,7 @@ import { DEFAULT_SCORING_CONFIG, TASKS } from './scores.mjs';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPercent = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
 const isPositive = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+const isNonNegative = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 export const DEFAULT_POLICY = Object.freeze({
   schemaVersion: 2,
@@ -117,6 +118,9 @@ export function normalizePolicy(rawPolicy) {
     if (!isPositive(pacing[key])) {
       throw new Error(`Policy error: pacing.${key} must be > 0`);
     }
+  }
+  if (!isNonNegative(pacing.unavailableRetryCooldownMinutes)) {
+    throw new Error('Policy error: pacing.unavailableRetryCooldownMinutes must be >= 0');
   }
   if (!isPositive(pacing.resetCredit.skipIfResetWithinHours) || !isPositive(pacing.resetCredit.expiryWarnHours)) {
     throw new Error('Policy error: pacing.resetCredit hours must be > 0');

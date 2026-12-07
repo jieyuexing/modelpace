@@ -62,6 +62,7 @@ Candidates are tried in `priority` order (default: array order). Each one target
 | `shortWindowMaxUsedPercent` | 90 | Default short-window cap. |
 | `recheckAfterMinutes` | 15 | Gap used for `nextCheckAt`. |
 | `maxSnapshotAgeMinutes` | 15 | A snapshot (or instance `checkedAt`) older than this yields `refresh`. |
+| `unavailableRetryCooldownMinutes` | 3 | Cooldown before `--t3-refresh-timeout` re-probes a retryable `unavailable` provider (`probeFailed` or Antigravity `sign in` false `unsupported`). |
 | `resetCredit.skipIfResetWithinHours` / `expiryWarnHours` | 6 / 72 | Reset-credit handling. |
 | `expiringBoost` | see source | Prefer quota that resets soon; `null` disables it. |
 
