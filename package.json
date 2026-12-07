@@ -1,7 +1,7 @@
 {
   "name": "modelpace",
   "version": "0.2.0",
-  "description": "Quota-paced multi-model dispatch engine for T3 Code (CLI, MCP, Agent Skill)",
+  "description": "Zero-config local AI coding speed & cache-hit leaderboard (Claude Code, Codex, OpenCode, Antigravity) plus Even Pace quota-paced multi-model dispatch for T3 Code (CLI, MCP, Agent Skill)",
   "license": "MIT",
   "type": "module",
   "repository": {

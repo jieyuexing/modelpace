@@ -1,16 +1,19 @@
 # modelpace
 
-**for T3 Code**
+**Zero-config local speed & cache-hit leaderboard for Claude Code, Codex, OpenCode & Antigravity — plus Even Pace quota dispatch for T3 Code.**
 
-> **Unofficial community tool** — not affiliated with or endorsed by T3 Tools Inc.
+> **Unofficial community tool** — zero runtime dependencies (Node.js >= 22 ESM), read-only on local session logs, never reads credential files. Not affiliated with or endorsed by T3 Tools Inc.
 
-Zero-dependency (Node.js >= 22 ESM) multi-model dispatch, Even Pace quota pacing, reset-credit accounting, and Bayesian acceptance-scoring engine for **T3 Code**.
+[中文文档](./README.zh-CN.md) · [Agent guide (`AGENTS.md`)](./AGENTS.md) · [Schema](./docs/SCHEMA.md) · [Skill](./skills/modelpace/SKILL.md)
 
-[中文文档](./README.zh-CN.md)
+![modelpace Speed Leaderboard showing median tok/s, short-request latency, request counts, cache hit rate, and Dispatch Pass across Antigravity, Codex, and Claude Code](docs/images/speed-leaderboard.png)
+
+<sub>Rendered by `modelpace speed --format html` using illustrative sample data; includes one-click 1200px @2x PNG **Share Image** export and EN/ZH toggle.</sub>
 
 ## What it does
 
-Before an agent calls `delegate_task`, modelpace answers one question: *which provider instance and model should take this task right now?* It reads your live T3 Code quota (Even Pace, reset credits), prefers models that actually passed your earlier acceptance checks, and prints a ready-to-use target. It only advises; your agent still starts the work.
+1. **Instant local speed & cache leaderboard (works standalone — no T3 Code required):** reads your existing local session logs (`~/.claude/projects`, `~/.codex/sessions`, OpenCode SQLite, Antigravity) and computes real median output speed (`tok/s`), prompt cache hit rate (`cacheHitRate`), and a self-contained HTML dashboard with one-click PNG Share Image export.
+2. **Even Pace quota dispatch & Bayesian acceptance scoring (for T3 Code / multi-account workflows):** before an agent calls `delegate_task`, modelpace reads your live T3 Code quota (Even Pace, reset credits), prefers models that actually passed your earlier acceptance checks, and prints a ready-to-use target. It only advises; your agent still starts the work.
 
 ## Give this to your agent
 
@@ -22,20 +25,27 @@ Set up modelpace for me. Read AGENTS.md at https://github.com/jieyuexing/modelpa
 
 Agents can also start from [AGENTS.md](./AGENTS.md) (install, commands, MCP tools, privacy, troubleshooting), [llms.txt](./llms.txt) (index) and [skills/modelpace/SKILL.md](./skills/modelpace/SKILL.md).
 
-## Install
+## 10-second try (no setup, no T3 Code needed)
 
-Requires Node.js 22 or newer. There is nothing to build and no dependencies to install.
+Requires Node.js 22 or newer. Nothing to build and zero dependencies to install:
+
+```bash
+# Scan your local Claude Code / Codex / OpenCode logs (read-only) and print a 30-day speed & cache leaderboard
+npx github:jieyuexing/modelpace speed --days 30
+
+# Or export a self-contained HTML leaderboard with 1-click 2x PNG Share Image
+npx github:jieyuexing/modelpace speed --days 30 --format html --out speed.html
+```
+
+Or run from a local clone:
 
 ```bash
 git clone https://github.com/jieyuexing/modelpace.git
 cd modelpace
-node ./bin/modelpace.mjs --version
-
-npx github:jieyuexing/modelpace --version
-npx modelpace --version
+node ./bin/modelpace.mjs speed --days 30
 ```
 
-The examples below use the checkout form `node ./bin/modelpace.mjs`; replace it with `npx modelpace` if you installed from npm.
+The examples below use the checkout form `node ./bin/modelpace.mjs`; replace it with `npx github:jieyuexing/modelpace` (or `npx modelpace` once published to npm).
 
 ## Quick Start
 

@@ -1,16 +1,19 @@
 # modelpace
 
-**for T3 Code**
+**零配置本机 AI 编码速度榜与缓存命中率面板（Claude Code · Codex · OpenCode · Antigravity 通用）——并为 T3 Code 提供 Even Pace 多模型额度配速派发。**
 
-> **非官方社区工具（Unofficial）** — 与 T3 Tools Inc. 无隶属或官方背书关系。
+> **非官方社区工具（Unofficial）** — 零运行时依赖（Node.js >= 22 ESM），对本机日志只读、不碰凭据文件。与 T3 Tools Inc. 无隶属或官方背书关系。
 
-面向 **T3 Code** 的零运行时依赖（Node.js >= 22 ESM）多模型派发、Even Pace 均匀用量门控、重置卡计算与贝叶斯验收评分引擎。
+[English README](./README.md) · [Agent 指南（`AGENTS.md`）](./AGENTS.md) · [字段规范](./docs/SCHEMA.md) · [Skill](./skills/modelpace/SKILL.md)
 
-[English README](./README.md)
+![modelpace 速度榜面板：展示 Antigravity、Codex、Claude Code 的实测中位 tok/s、短请求耗时、请求数、缓存命中率与派发通过率](docs/images/speed-leaderboard.png)
+
+<sub>由 `modelpace speed --format html` 用脱敏示例数据渲染；内置 1200px @2x PNG 一键分享图与中英文切换。</sub>
 
 ## 它做什么
 
-Agent 调用 `delegate_task` 之前，modelpace 回答一个问题：*现在这个任务该交给哪个供应商实例和模型？* 它读取你 T3 Code 的实时额度（Even Pace、重置卡），优先选在你历史验收里真正通过的模型，并打印可直接使用的目标。它只给建议，真正开工的还是你的 Agent。
+1. **本机实测速度榜与缓存命中率（无需 T3 Code，直接可用）**：只读扫描本机已有的会话日志（`~/.claude/projects`、`~/.codex/sessions`、OpenCode SQLite、Antigravity），算出每款模型在你这台机器上的真实输出速度（`tok/s`）与提示词缓存命中率（`cacheHitRate`），一键导出带 PNG 分享图的单文件 HTML 面板。
+2. **Even Pace 额度配速与贝叶斯验收评分（面向 T3 Code / 多账号派发）**：Agent 调用 `delegate_task` 之前，读取 T3 Code 实时额度（Even Pace、重置卡），优先选在你历史验收里真正通过的模型，打印可直接使用的派发目标。它只给建议，真正开工的还是你的 Agent。
 
 ## 交给你的 Agent
 
@@ -22,20 +25,27 @@ Agent 调用 `delegate_task` 之前，modelpace 回答一个问题：*现在这�
 
 Agent 也可以直接从 [AGENTS.md](./AGENTS.md)（安装、命令、MCP 工具、隐私、排错，英文）、[llms.txt](./llms.txt)（索引）和 [skills/modelpace/SKILL.md](./skills/modelpace/SKILL.md) 开始。
 
-## 安装
+## 10 秒上手（免配置，不依赖 T3 Code）
 
-需要 Node.js 22 及以上，无需构建，也没有依赖要装。
+需要 Node.js 22 及以上，无需构建，零依赖：
+
+```bash
+# 只读扫描本机 Claude Code / Codex / OpenCode 日志，打印近 30 天速度与缓存命中率榜
+npx github:jieyuexing/modelpace speed --days 30
+
+# 或导出一份带一键 2x PNG 分享图的自包含 HTML 面板
+npx github:jieyuexing/modelpace speed --days 30 --format html --out speed.html
+```
+
+也可以克隆后本地运行：
 
 ```bash
 git clone https://github.com/jieyuexing/modelpace.git
 cd modelpace
-node ./bin/modelpace.mjs --version
-
-npx github:jieyuexing/modelpace --version
-npx modelpace --version
+node ./bin/modelpace.mjs speed --days 30
 ```
 
-下文示例都用检出目录的写法 `node ./bin/modelpace.mjs`；从 npm 安装时换成 `npx modelpace`。
+下文示例都用检出目录的写法 `node ./bin/modelpace.mjs`；不克隆时可换成 `npx github:jieyuexing/modelpace`（发布 npm 后可用 `npx modelpace`）。
 
 ## 快速开始
 
