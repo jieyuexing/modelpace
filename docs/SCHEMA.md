@@ -15,7 +15,7 @@ Without `--config` (or `MODELPACE_CONFIG`) the built-in default policy is used: 
 | `defaultTier` | string \| null | Tier used when the request has none; must be listed in `tiers`. |
 | `taskToSlot` | object | Maps a task (`general`, `research`, `review`, `slice`, `long`) to a slot name. |
 | `instances` | object | Per T3 provider-instance policy, keyed by instance id (see below). |
-| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates (see below). |
+| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates; optional `slots.<name>.balanceMode` (`quality-first` default, or `pace-first` for peer-pool load balancing across equal-`priority` candidates). |
 | `pacing` | object | Even Pace and freshness thresholds (see below). |
 | `scoring` | object | Acceptance-score settings (see below). |
 
@@ -63,6 +63,7 @@ Candidates are tried in `priority` order (default: array order). Each one target
 | `recheckAfterMinutes` | 15 | Gap used for `nextCheckAt`. |
 | `maxSnapshotAgeMinutes` | 15 | A snapshot (or instance `checkedAt`) older than this yields `refresh`. |
 | `unavailableRetryCooldownMinutes` | 3 | Cooldown before `--t3-refresh-timeout` re-probes a retryable `unavailable` provider (`probeFailed` or Antigravity `sign in` false `unsupported`). |
+| `concurrencyPenaltyPercent` | 8 | Pace-score penalty (percentage points) per active concurrent task on an instance during candidate ranking. |
 | `resetCredit.skipIfResetWithinHours` / `expiryWarnHours` | 6 / 72 | Reset-credit handling. |
 | `expiringBoost` | see source | Prefer quota that resets soon; `null` disables it. |
 

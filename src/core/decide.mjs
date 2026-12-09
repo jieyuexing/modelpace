@@ -28,6 +28,17 @@ function lookupScoreCell(scoresSummary, identity, task) {
   return scoresSummary.cells.find((c) => c.identity === identity && c.task === task) ?? null;
 }
 
+function hasCrossTaskQualification(scoresSummary, identity, minSamples, minPassRate) {
+  if (!scoresSummary || !Array.isArray(scoresSummary.cells)) return false;
+  return scoresSummary.cells.some(
+    (c) => c.identity === identity && c.n >= minSamples && c.passRate !== null && c.passRate >= minPassRate,
+  );
+}
+
+function effectivePaceOf(candidate) {
+  return candidate.effectivePaceScore ?? candidate.paceScore ?? -Infinity;
+}
+
 function qualityTierRank(qualityTier, mode) {
   if (mode === 'advisory') return 0;
   if (qualityTier === 'qualified') return 0;
@@ -58,9 +69,46 @@ function durationBands(candidates, marginRatio) {
   return bands;
 }
 
-function compareCandidates(a, b, policy, bands) {
+function compareCandidates(a, b, policy, bands, balanceMode = 'quality-first') {
   const mode = policy.scoring.mode;
 
+  if (balanceMode === 'pace-first') {
+    // 1. Quality floor: never promote below_threshold above qualified/trial when mode !== 'advisory'
+    if (mode !== 'advisory') {
+      const aBelow = a.qualityTier === 'below_threshold' ? 1 : 0;
+      const bBelow = b.qualityTier === 'below_threshold' ? 1 : 0;
+      if (aBelow !== bBelow) return aBelow - bBelow;
+    }
+
+    // 2. Capability tier boundary: equal priority forms a peer pool; never downgrade across tiers
+    if (a.priority !== b.priority) return a.priority - b.priority;
+
+    // 3. Inside a peer pool: protect against unverified zero-history trial models outranking proven ones
+    if (mode !== 'advisory') {
+      const aProven = a.crossTaskQualified ? 0 : 1;
+      const bProven = b.crossTaskQualified ? 0 : 1;
+      if (aProven !== bProven) return aProven - bProven;
+    }
+
+    // 4. Within the peer pool: expiring-soon boost, then concurrency-adjusted Even Pace surplus
+    if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
+    const aPace = effectivePaceOf(a);
+    const bPace = effectivePaceOf(b);
+    if (aPace !== bPace) return bPace - aPace;
+
+    // 5. Tie-breakers: duration band, Speed longRate, orderIndex
+    const aBand = bands.get(a) ?? Infinity;
+    const bBand = bands.get(b) ?? Infinity;
+    if (aBand !== bBand) return aBand < bBand ? -1 : 1;
+
+    const aRate = a.speedLongRate ?? -Infinity;
+    const bRate = b.speedLongRate ?? -Infinity;
+    if (aRate !== bRate) return bRate - aRate;
+
+    return a.orderIndex - b.orderIndex;
+  }
+
+  // Default ('quality-first'):
   // 1. Quality tier (qualified > trial > below_threshold when mode === 'demote')
   const qRankDiff = qualityTierRank(a.qualityTier, mode) - qualityTierRank(b.qualityTier, mode);
   if (qRankDiff !== 0) return qRankDiff;
@@ -79,9 +127,9 @@ function compareCandidates(a, b, policy, bands) {
     // Tie-breaker 2: Expiring-soon boost descending
     if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
 
-    // Tie-breaker 3: Even Pace surplus descending
-    const aPace = a.paceScore ?? -Infinity;
-    const bPace = b.paceScore ?? -Infinity;
+    // Tie-breaker 3: Concurrency-adjusted Even Pace surplus descending
+    const aPace = effectivePaceOf(a);
+    const bPace = effectivePaceOf(b);
     if (aPace !== bPace) return bPace - aPace;
 
     // Tie-breaker 4: Configured priority ascending
@@ -91,8 +139,8 @@ function compareCandidates(a, b, policy, bands) {
   // 3. Within trial (or advisory): configured priority first, then expiring boost, Even Pace, Speed longRate
   if (a.priority !== b.priority) return a.priority - b.priority;
   if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
-  const aPace = a.paceScore ?? -Infinity;
-  const bPace = b.paceScore ?? -Infinity;
+  const aPace = effectivePaceOf(a);
+  const bPace = effectivePaceOf(b);
   if (aPace !== bPace) return bPace - aPace;
   const aRate = a.speedLongRate ?? -Infinity;
   const bRate = b.speedLongRate ?? -Infinity;
@@ -133,6 +181,9 @@ export function decideDispatch({
     throw new Error(`Unknown dispatch slot "${slot}": expected one of ${Object.keys(policy.slots).join(', ')} (slots come from the config; omit --slot to use taskToSlot)`);
   }
 
+  const activeCounts = isObject(request.activeCounts) ? request.activeCounts : {};
+  const concurrencyPenalty = policy.pacing.concurrencyPenaltyPercent ?? 8;
+  const balanceMode = request.balanceMode ?? slotDef.balanceMode ?? 'quality-first';
   const instances = snapshot?.instances ?? {};
   const audit = [];
   const reasons = [];
@@ -231,6 +282,13 @@ export function decideDispatch({
       ...qualityRejections,
     ];
     const eligible = pacingEval.eligible && qualityEligible;
+    const rawActive = Number(activeCounts[candidate.instanceId]);
+    const activeCount = Number.isFinite(rawActive) && rawActive > 0 ? Math.floor(rawActive) : 0;
+    const effectivePaceScore = pacingEval.paceScore !== null
+      ? pacingEval.paceScore - activeCount * concurrencyPenalty
+      : null;
+    const crossTaskQualified = qualityTier === 'qualified'
+      || (qualityTier === 'trial' && hasCrossTaskQualification(scoresSummary, identity, minSamples, minPassRate));
 
     audit.push({
       candidateId: candidate.id,
@@ -246,6 +304,7 @@ export function decideDispatch({
       eligible,
       quotaState: pacingEval.quotaState,
       qualityTier,
+      crossTaskQualified,
       scoreIdentity: identity,
       scoreExecutor: executor,
       scoreCell: cell
@@ -262,6 +321,8 @@ export function decideDispatch({
         : null,
       speedLongRate,
       paceScore: pacingEval.paceScore,
+      activeCount,
+      effectivePaceScore,
       expiringBonus: pacingEval.expiringBonus,
       availableAfter: pacingEval.availableAfter,
       coveringCredits: pacingEval.coveringCredits,
@@ -277,7 +338,7 @@ export function decideDispatch({
   // Rank eligible candidates
   const eligible = audit.filter((c) => c.eligible);
   const bands = durationBands(eligible, policy.scoring.speedTieBreakerMarginRatio ?? 0.15);
-  const eligibleCandidates = eligible.sort((a, b) => compareCandidates(a, b, policy, bands));
+  const eligibleCandidates = eligible.sort((a, b) => compareCandidates(a, b, policy, bands, balanceMode));
   const compliant = audit.filter((c) => c.compliant);
 
   // Compute resetEvents & nextCheckAt
@@ -339,6 +400,8 @@ export function decideDispatch({
       scoreIdentity: winner.scoreIdentity,
       executor: winner.scoreExecutor,
       paceScore: winner.paceScore,
+      activeCount: winner.activeCount,
+      effectivePaceScore: winner.effectivePaceScore,
       warnings: winner.warnings,
     };
     reasons.push(
@@ -404,6 +467,7 @@ export function decideDispatch({
   return {
     action,
     slot,
+    balanceMode,
     task,
     tier,
     recommended,

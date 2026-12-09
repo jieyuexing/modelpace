@@ -8,6 +8,7 @@ export const DEFAULT_PACING_CONFIG = Object.freeze({
   recheckAfterMinutes: 15,
   maxSnapshotAgeMinutes: 15,
   unavailableRetryCooldownMinutes: 3,
+  concurrencyPenaltyPercent: 8,
   resetCredit: {
     skipIfResetWithinHours: 6,
     expiryWarnHours: 72,

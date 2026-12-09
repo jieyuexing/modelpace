@@ -122,6 +122,9 @@ export function normalizePolicy(rawPolicy) {
   if (!isNonNegative(pacing.unavailableRetryCooldownMinutes)) {
     throw new Error('Policy error: pacing.unavailableRetryCooldownMinutes must be >= 0');
   }
+  if (!isNonNegative(pacing.concurrencyPenaltyPercent)) {
+    throw new Error('Policy error: pacing.concurrencyPenaltyPercent must be >= 0');
+  }
   if (!isPositive(pacing.resetCredit.skipIfResetWithinHours) || !isPositive(pacing.resetCredit.expiryWarnHours)) {
     throw new Error('Policy error: pacing.resetCredit hours must be > 0');
   }
@@ -197,6 +200,10 @@ export function normalizePolicy(rawPolicy) {
     if (!isObject(slotDef) || !Array.isArray(slotDef.candidates)) {
       throw new Error(`Policy error: slots.${slotName}.candidates must be an array`);
     }
+    const balanceMode = slotDef.balanceMode ?? 'quality-first';
+    if (!['quality-first', 'pace-first'].includes(balanceMode)) {
+      throw new Error(`Policy error: slots.${slotName}.balanceMode must be quality-first or pace-first`);
+    }
     const seenIds = new Set();
     const candidates = slotDef.candidates.map((cand, index) => {
       if (!isObject(cand)) {
@@ -235,6 +242,7 @@ export function normalizePolicy(rawPolicy) {
     });
     slots[slotName] = {
       ...slotDef,
+      balanceMode,
       candidates,
     };
   }

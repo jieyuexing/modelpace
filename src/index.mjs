@@ -33,6 +33,7 @@ export {
 } from './core/scores.mjs';
 export { DEFAULT_POLICY, starterPolicy, normalizePolicy, validatePolicy } from './core/policy.mjs';
 export { decideDispatch, formatDecisionText } from './core/decide.mjs';
+export { rebalanceTarget } from './core/rebalance.mjs';
 export {
   speedSample,
   addToBins,
