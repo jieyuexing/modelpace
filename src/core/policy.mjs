@@ -185,6 +185,9 @@ export function normalizePolicy(rawPolicy) {
       if (inst.weeklyMinRemainingPercent != null && !isPercent(inst.weeklyMinRemainingPercent)) {
         throw new Error(`Policy error: instances.${id}.weeklyMinRemainingPercent must be 0..100`);
       }
+      if (inst.allowUnmetered != null && typeof inst.allowUnmetered !== 'boolean') {
+        throw new Error(`Policy error: instances.${id}.allowUnmetered must be a boolean`);
+      }
       instances[id] = {
         enabled: inst.enabled !== false,
         ...inst,

@@ -226,15 +226,15 @@ function normalizeProviderEntry(provider, observedIso) {
   } else if (!installed) {
     status = 'unavailable';
     detail = provider.message ?? 'Provider CLI not installed';
-  } else if (limits?.unavailable) {
-    status = limits.unavailable.reason === 'unsupported' ? 'not_applicable' : 'unavailable';
-    detail = limits.unavailable.message ?? limits.unavailable.reason;
   } else if (authStatus === 'unauthenticated') {
     status = 'unavailable';
     detail = provider.message ?? 'Provider unauthenticated';
   } else if (provider.status && provider.status !== 'ready') {
     status = 'unavailable';
     detail = provider.message ?? provider.unavailableReason ?? `Provider status: ${provider.status}`;
+  } else if (limits?.unavailable) {
+    status = limits.unavailable.reason === 'unsupported' ? 'not_applicable' : 'unavailable';
+    detail = limits.unavailable.message ?? limits.unavailable.reason;
   }
 
   const windows = normalizeWindows(driver, limits?.windows ?? []);

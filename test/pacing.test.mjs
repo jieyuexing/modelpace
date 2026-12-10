@@ -5,6 +5,8 @@ import {
   evaluateWindow,
   isWindowApplicable,
   evaluateInstanceCandidate,
+  normalizePolicy,
+  normalizeT3ConfigToSnapshot,
 } from '../src/index.mjs';
 
 const NOW = Date.parse('2026-11-23T07:00:00.000Z');
@@ -249,4 +251,83 @@ test('pay-as-you-go budget gating blocks when spent >= budget or isAvailable=fal
   });
   assert.equal(overBudget.quotaState, 'exhausted');
   assert.equal(overBudget.eligible, false);
+});
+
+test('allowUnmetered allows ready authenticated not_applicable instances while keeping unavailable blocked', () => {
+  const snapshot = normalizeT3ConfigToSnapshot(
+    {
+      providers: [
+        {
+          instanceId: 'opencode',
+          driver: 'opencode',
+          enabled: true,
+          installed: true,
+          status: 'ready',
+          auth: { status: 'authenticated' },
+          usageLimits: {
+            checkedAt: new Date(NOW - 60_000).toISOString(),
+            unavailable: { reason: 'unsupported' },
+          },
+        },
+        {
+          instanceId: 'opencode_logged_out',
+          driver: 'opencode',
+          enabled: true,
+          installed: true,
+          status: 'warning',
+          auth: { status: 'unauthenticated' },
+          message: 'Sign in required',
+          usageLimits: {
+            checkedAt: new Date(NOW - 60_000).toISOString(),
+            unavailable: { reason: 'unsupported' },
+          },
+        },
+      ],
+    },
+    NOW,
+  );
+
+  assert.equal(snapshot.instances.opencode.status, 'not_applicable');
+  assert.equal(snapshot.instances.opencode_logged_out.status, 'unavailable');
+
+  // Default policy blocks not_applicable
+  const blocked = evaluateInstanceCandidate({
+    instance: snapshot.instances.opencode,
+    instancePolicy: {},
+    now: NOW,
+  });
+  assert.equal(blocked.quotaState, 'unknown');
+  assert.equal(blocked.eligible, false);
+
+  // Explicit allowUnmetered=true allows ready/authenticated not_applicable
+  const allowed = evaluateInstanceCandidate({
+    instance: snapshot.instances.opencode,
+    instancePolicy: { allowUnmetered: true },
+    now: NOW,
+  });
+  assert.equal(allowed.quotaState, 'available');
+  assert.equal(allowed.eligible, true);
+  assert.equal(allowed.paceScore, null);
+  assert.ok(allowed.warnings.some((w) => w.includes('allowUnmetered')));
+
+  // Unauthenticated / non-ready stays unavailable and blocked even with allowUnmetered=true
+  const stillBlocked = evaluateInstanceCandidate({
+    instance: snapshot.instances.opencode_logged_out,
+    instancePolicy: { allowUnmetered: true },
+    now: NOW,
+  });
+  assert.equal(stillBlocked.quotaState, 'unknown');
+  assert.equal(stillBlocked.eligible, false);
+
+  // Policy validation rejects non-boolean allowUnmetered
+  assert.throws(
+    () =>
+      normalizePolicy({
+        schemaVersion: 2,
+        tiers: ['T1'],
+        instances: { opencode: { driver: 'opencode', allowUnmetered: 'yes' } },
+        slots: { worker: { candidates: [{ id: 'o', instanceId: 'opencode', model: 'm', priority: 1 }] } },
+      }),
+    /allowUnmetered must be a boolean/,
+  );
 });

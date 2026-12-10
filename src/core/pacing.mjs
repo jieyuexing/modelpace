@@ -335,8 +335,15 @@ export function evaluateInstanceCandidate({
     pacingConfig.maxSnapshotAgeMinutes ?? 15,
   );
 
-  if (instance.status === 'unavailable' || instance.status === 'not_applicable') {
+  const unmeteredAllowed = instance.status === 'not_applicable' && instancePolicy.allowUnmetered === true;
+  if (instance.status === 'unavailable' || (instance.status === 'not_applicable' && !unmeteredAllowed)) {
     issues.push(instance.detail || `Instance status is ${instance.status}`);
+  } else if (unmeteredAllowed) {
+    warnings.push(
+      instance.detail
+        ? `Usage limits not reported (${instance.detail}); allowed by allowUnmetered`
+        : 'Usage limits not reported; allowed by allowUnmetered',
+    );
   } else if (freshness === 'stale' || freshness === 'future') {
     issues.push(`Snapshot is ${freshness} (age ${ageMinutes?.toFixed(1)}m)`);
   } else if (freshness === 'unknown') {

@@ -31,6 +31,7 @@ The key is the T3 provider instance id (official defaults equal the driver name,
 | `tasks` | string[] | Tasks allowed on this instance; omit for all. |
 | `shortWindowMaxUsedPercent` | 0..100 | Skip when a short (session) window is used beyond this. |
 | `weeklyMinRemainingPercent` | 0..100 | Floor for the weekly window's effective remaining percent. |
+| `allowUnmetered` | boolean | When `true`, allows a ready, authenticated instance whose usage limits are reported as `unsupported` (`not_applicable`) to run as `available` without quota windows. `unavailable` / `disabled` instances are still blocked. Default `false`. |
 | `scoreProvider` | string | Provider name used in the score identity. Defaults to the driver, then the instance id. |
 
 ### `slots.<name>.candidates[]`
@@ -178,7 +179,7 @@ On write, `record` and `dispatch_record` warn (and still write) when `provider` 
 | Field | Meaning |
 | --- | --- |
 | `instanceId`, `driver`, `displayName` | Identity; `driver` defaults to the key. |
-| `enabled`, `status` | `enabled: false` and the statuses `disabled`, `unavailable` and `not_applicable` block the candidate; `ready` is the normal state. |
+| `enabled`, `status` | `enabled: false` and the statuses `disabled`, `unavailable` and `not_applicable` block the candidate (except `not_applicable` when `instances.<id>.allowUnmetered` is `true`); `ready` is the normal state. |
 | `plan` | Subscription plan label. |
 | `checkedAt` | When this provider's usage was last read; compared with `pacing.maxSnapshotAgeMinutes`. |
 | `models` | Optional list of model slugs. |
