@@ -57,9 +57,10 @@ Candidates are tried in `priority` order (default: array order). Each one target
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `paceMarginPercent` | 10 | A long window may be this far behind Even Pace before it blocks (> 0). `long` tasks get half of it. |
+| `paceMarginPercent` | 10 | Soft Even Pace margin (> 0): a long window farther behind than this is marked `conserve` (still eligible, warned, and ranked behind healthy peers in the same tier). `long` tasks get half of it. |
+| `hardMinRemainingPercent` | 5 | Global hard floor (0..100) for long windows: candidates below this remaining percent are blocked as `low` (set to `0` to only hard-block at `0%`). |
 | `longTaskMinRemainingPercent` | 30 | Minimum effective remaining percent for `long` tasks on windows without a reset time. |
-| `defaultMinRemainingPercent` | 20 | Minimum for every other task. |
+| `defaultMinRemainingPercent` | 20 | Minimum for every other task on windows without a reset time. |
 | `shortWindowMaxUsedPercent` | 90 | Default short-window cap. |
 | `recheckAfterMinutes` | 15 | Gap used for `nextCheckAt`. |
 | `maxSnapshotAgeMinutes` | 15 | A snapshot (or instance `checkedAt`) older than this yields `refresh`. |

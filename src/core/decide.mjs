@@ -39,6 +39,10 @@ function effectivePaceOf(candidate) {
   return candidate.effectivePaceScore ?? candidate.paceScore ?? -Infinity;
 }
 
+function conserveRank(candidate) {
+  return candidate.quotaState === 'conserve' ? 1 : 0;
+}
+
 function qualityTierRank(qualityTier, mode) {
   if (mode === 'advisory') return 0;
   if (qualityTier === 'qualified') return 0;
@@ -90,7 +94,9 @@ function compareCandidates(a, b, policy, bands, balanceMode = 'quality-first') {
       if (aProven !== bProven) return aProven - bProven;
     }
 
-    // 4. Within the peer pool: expiring-soon boost, then concurrency-adjusted Even Pace surplus
+    // 4. Within the peer pool: healthy quota beats soft-conserve, then expiring-soon boost and concurrency-adjusted Even Pace
+    const conserveDiff = conserveRank(a) - conserveRank(b);
+    if (conserveDiff !== 0) return conserveDiff;
     if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
     const aPace = effectivePaceOf(a);
     const bPace = effectivePaceOf(b);
@@ -124,20 +130,26 @@ function compareCandidates(a, b, policy, bands, balanceMode = 'quality-first') {
     const bRate = b.speedLongRate ?? -Infinity;
     if (aRate !== bRate) return bRate - aRate;
 
-    // Tie-breaker 2: Expiring-soon boost descending
+    // Tie-breaker 2: Healthy quota before soft-conserve (never crosses quality/speed tiers)
+    const conserveDiff = conserveRank(a) - conserveRank(b);
+    if (conserveDiff !== 0) return conserveDiff;
+
+    // Tie-breaker 3: Expiring-soon boost descending
     if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
 
-    // Tie-breaker 3: Concurrency-adjusted Even Pace surplus descending
+    // Tie-breaker 4: Concurrency-adjusted Even Pace surplus descending
     const aPace = effectivePaceOf(a);
     const bPace = effectivePaceOf(b);
     if (aPace !== bPace) return bPace - aPace;
 
-    // Tie-breaker 4: Configured priority ascending
+    // Tie-breaker 5: Configured priority ascending
     return a.priority - b.priority || a.orderIndex - b.orderIndex;
   }
 
-  // 3. Within trial (or advisory): configured priority first, then expiring boost, Even Pace, Speed longRate
+  // 3. Within trial (or advisory): configured priority first (no cross-tier downgrade), then healthy > conserve, expiring boost, Even Pace, Speed longRate
   if (a.priority !== b.priority) return a.priority - b.priority;
+  const conserveDiff = conserveRank(a) - conserveRank(b);
+  if (conserveDiff !== 0) return conserveDiff;
   if (a.expiringBonus !== b.expiringBonus) return b.expiringBonus - a.expiringBonus;
   const aPace = effectivePaceOf(a);
   const bPace = effectivePaceOf(b);

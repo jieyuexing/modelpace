@@ -2,6 +2,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 export const DEFAULT_PACING_CONFIG = Object.freeze({
   paceMarginPercent: 10,
+  hardMinRemainingPercent: 5,
   longTaskMinRemainingPercent: 30,
   defaultMinRemainingPercent: 20,
   shortWindowMaxUsedPercent: 90,
@@ -427,6 +428,8 @@ export function evaluateInstanceCandidate({
   }
 
   // Gate applicable windows
+  const hardFloor = pacingConfig.hardMinRemainingPercent ?? 5;
+  let softConserve = false;
   for (const win of applicableWindows) {
     const isShort = (win.windowDurationMins !== null && win.windowDurationMins < 1440) || win.kind === 'session';
     const rem = win.effectiveRemainingPercent;
@@ -456,30 +459,39 @@ export function evaluateInstanceCandidate({
     const isLong = (win.windowDurationMins !== null && win.windowDurationMins >= 1440) || win.kind === 'weekly' || win.kind === 'monthly';
     if (isLong && win.remainingTimePercent !== null) {
       const balance = win.creditAdjustedBalancePercent ?? win.paceBalancePercent;
-      // long 任务用一半容差：仍比普通任务严，但不会在周初只超前零点几个点就全部拦下
+      // long 任务用一半容差：仍比普通任务严，但只做软降权与告警，不作硬阻断
       const allowed = task === 'long' ? margin / 2 : margin;
       const lagging = balance < -allowed;
-      const floor = Math.max(0, win.remainingTimePercent - allowed);
-      if (rem === 0 || lagging) {
+      const paceFloor = Math.max(0, win.remainingTimePercent - allowed);
+      if (rem === 0 || (hardFloor > 0 && rem < hardFloor)) {
         const state = rem === 0 ? 'exhausted' : 'low';
+        const effectiveHardFloor = rem === 0 ? 0 : hardFloor;
         blockers.push({
           windowId: win.id ?? win.label,
           state,
           remainingPercent: rem,
-          minimumRemainingPercent: floor,
+          minimumRemainingPercent: effectiveHardFloor,
           paceBalancePercent: balance,
           resetsAt: win.resetsAt,
-          reason: `${win.id ?? win.label} ${state} (Even Pace): remaining ${rem.toFixed(1)}%, pace floor ${floor.toFixed(1)}%`,
+          reason: rem === 0
+            ? `${win.id ?? win.label} exhausted: remaining 0.0%`
+            : `${win.id ?? win.label} low (hard floor): remaining ${rem.toFixed(1)}%, floor ${hardFloor.toFixed(1)}%`,
         });
+      } else if (lagging) {
+        softConserve = true;
+        warnings.push(
+          `${win.id ?? win.label} behind Even Pace (remaining ${rem.toFixed(1)}%, pace floor ${paceFloor.toFixed(1)}%)`,
+        );
       }
     } else {
       const baseFloor = candidate.minRemainingPercent
         ?? instancePolicy.weeklyMinRemainingPercent
         ?? pacingConfig.defaultMinRemainingPercent
         ?? 20;
-      const floor = task === 'long'
+      const staticFloor = task === 'long'
         ? Math.max(baseFloor, pacingConfig.longTaskMinRemainingPercent ?? 30)
         : baseFloor;
+      const floor = Math.max(staticFloor, hardFloor);
       if (rem === 0 || rem < floor) {
         const state = rem === 0 ? 'exhausted' : 'low';
         blockers.push({
@@ -525,6 +537,8 @@ export function evaluateInstanceCandidate({
     } else {
       quotaState = anyExhausted ? 'exhausted' : 'low';
     }
+  } else if (softConserve) {
+    quotaState = 'conserve';
   }
 
   // Compute paceScore & expiringBonus for tie-breaking across sibling instances
@@ -560,7 +574,7 @@ export function evaluateInstanceCandidate({
 
   return {
     quotaState,
-    eligible: quotaState === 'available' || quotaState === 'credit_low',
+    eligible: quotaState === 'available' || quotaState === 'conserve' || quotaState === 'credit_low',
     freshness,
     ageMinutes,
     checkedAt: checkedAtIso,

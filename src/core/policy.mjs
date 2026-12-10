@@ -106,7 +106,7 @@ export function normalizePolicy(rawPolicy) {
         },
   };
 
-  for (const key of ['paceMarginPercent', 'longTaskMinRemainingPercent', 'defaultMinRemainingPercent', 'shortWindowMaxUsedPercent']) {
+  for (const key of ['paceMarginPercent', 'hardMinRemainingPercent', 'longTaskMinRemainingPercent', 'defaultMinRemainingPercent', 'shortWindowMaxUsedPercent']) {
     if (!isPercent(pacing[key])) {
       throw new Error(`Policy error: pacing.${key} must be 0..100`);
     }

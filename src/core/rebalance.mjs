@@ -276,6 +276,7 @@ export function rebalanceTarget({
     : (policy.pacing.paceMarginPercent ?? 10);
 
   const blockedByQuota = !reqCand.eligible && (reqCand.quotaState === 'low' || reqCand.quotaState === 'exhausted');
+  const behindPaceWithHealthyPeer = reqCand.quotaState === 'conserve' && best.quotaState !== 'conserve';
   const paceGap =
     best.effectivePaceScore != null && reqCand.effectivePaceScore != null
       ? best.effectivePaceScore - reqCand.effectivePaceScore
@@ -286,7 +287,7 @@ export function rebalanceTarget({
     paceGap !== null &&
     paceGap >= minDelta;
 
-  if (!blockedByQuota && !imbalanced) {
+  if (!blockedByQuota && !behindPaceWithHealthyPeer && !imbalanced) {
     return unchanged('within_balance_margin', {
       slot,
       originalCandidateId: reqCand.candidateId,
@@ -298,7 +299,9 @@ export function rebalanceTarget({
   const nextTarget = buildTargetForCandidate(best, reqTarget, reqCand.driver);
   const triggerReason = blockedByQuota
     ? `quota_blocked(${reqCand.quotaState}):${reqCand.candidateId}->${best.candidateId}`
-    : `pace_rebalance(delta=${paceGap.toFixed(1)},active=${reqCand.activeCount}):${reqCand.candidateId}->${best.candidateId}`;
+    : behindPaceWithHealthyPeer
+      ? `pace_conserve:${reqCand.candidateId}->${best.candidateId}`
+      : `pace_rebalance(delta=${paceGap.toFixed(1)},active=${reqCand.activeCount}):${reqCand.candidateId}->${best.candidateId}`;
 
   return {
     changed: true,

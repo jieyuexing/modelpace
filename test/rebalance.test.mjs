@@ -185,12 +185,12 @@ test('pace-first balances peer pool by quota surplus without downgrading tiers o
     now: NOW,
   });
 
-  // Pro Hydrogen (+3.9% pace) beats tight Claude Sonnet (-6.6% pace) inside priority=1 peer pool,
-  // while Grok (+37.9% pace) stays behind because it is priority=2.
+  // Pro Hydrogen (+3.9% pace) beats tight Claude Sonnet (-6.6% pace) inside priority=1 peer pool;
+  // Ultra Hydrogen (28% remaining, soft conserve) stays behind healthy priority=1 peers yet ahead of priority=2 Grok.
   assert.equal(plan.action, 'run');
   assert.equal(plan.balanceMode, 'pace-first');
   assert.equal(plan.recommended.candidateId, 'pro-hydrogen');
-  assert.deepEqual(plan.rankedEligibleIds, ['pro-hydrogen', 'claude-sonnet', 'grok-worker']);
+  assert.deepEqual(plan.rankedEligibleIds, ['pro-hydrogen', 'claude-sonnet', 'ultra-hydrogen', 'grok-worker']);
 });
 
 test('pace-first protects against unverified zero-history trial model and below_threshold model', () => {
@@ -279,14 +279,20 @@ test('concurrencyPenaltyPercent spreads 3 parallel dispatches across instances',
   assert.equal(new Set(chosen).size >= 2, true);
 });
 
-test('B-1 rebalanceTarget: quota-blocked explicit target switches and translates options across drivers', () => {
+test('B-1 rebalanceTarget: quota-blocked and soft-conserve explicit targets switch and translate options across drivers', () => {
   const policy = makeBalancedPolicy();
-  // Both Antigravity accounts blocked -> explicit antigravity/gemini-4-hydrogen should spill to claudeAgent/claude-sonnet-5-5
-  const snap = makeSnapshot({
+  // Both Antigravity accounts hard-blocked (Pro 5h hot, Ultra 2.2% < 5% hard floor) -> spill to claudeAgent/claude-sonnet-5-5
+  const hardBlockedSnap = makeSnapshot({
     antigravity_2: {
       windows: [
         { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 78, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
         { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 39, resetsAt: hoursLater(96), windowDurationMins: 10080 },
+      ],
+    },
+    antigravity: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 97.8, resetsAt: hoursLater(96), windowDurationMins: 10080 },
       ],
     },
   });
@@ -297,7 +303,7 @@ test('B-1 rebalanceTarget: quota-blocked explicit target switches and translates
   const scoresSummary = summarizeDispatchScores(records, policy.scoring);
 
   const res = rebalanceTarget({
-    snapshot: snap,
+    snapshot: hardBlockedSnap,
     policy,
     scoresSummary,
     requestedTarget: {
@@ -314,6 +320,108 @@ test('B-1 rebalanceTarget: quota-blocked explicit target switches and translates
   assert.equal(res.target.model, 'claude-sonnet-5-5');
   assert.deepEqual(res.target.options, { effort: 'high' });
   assert.match(res.reason, /quota_blocked/);
+
+  // Soft-conserve Ultra (28% remaining) switches to healthy peer Claude Sonnet via pace_conserve
+  const conserveSnap = makeSnapshot({
+    antigravity_2: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 78, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 39, resetsAt: hoursLater(96), windowDurationMins: 10080 },
+      ],
+    },
+  });
+  const conserveRes = rebalanceTarget({
+    snapshot: conserveSnap,
+    policy,
+    scoresSummary,
+    requestedTarget: {
+      providerInstanceId: 'antigravity',
+      model: 'gemini-4-hydrogen',
+      options: { thought_level: 'high' },
+    },
+    role: 'implementation',
+    now: NOW,
+  });
+  assert.equal(conserveRes.changed, true);
+  assert.equal(conserveRes.target.providerInstanceId, 'claudeAgent');
+  assert.match(conserveRes.reason, /pace_conserve/);
+});
+
+test('B-1 rebalanceTarget & decideDispatch: Ultra 2.2% hard-blocks and switches to Pro 31% conserve; quality-first never cross-tier downgrades conserve', () => {
+  const policy = makeBalancedPolicy();
+  // Real-world scenario: ~70.4h left (remainingTimePercent ~41.9%), Pro has 31.0% (conserve), Ultra has 2.2% (<5% hard floor), Claude has 0%
+  const snap = makeSnapshot({
+    antigravity_2: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 12, resetsAt: hoursLater(3.2), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 69, resetsAt: hoursLater(70.4), windowDurationMins: 10080 },
+      ],
+    },
+    antigravity: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 1, resetsAt: hoursLater(2.8), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 97.8, resetsAt: hoursLater(69.1), windowDurationMins: 10080 },
+      ],
+    },
+    claudeAgent: {
+      windows: [
+        { id: 'five_hour', kind: 'session', usedPercent: 7, resetsAt: hoursLater(2.8), windowDurationMins: 300 },
+        { id: 'seven_day', kind: 'weekly', usedPercent: 100, resetsAt: hoursLater(7.6), windowDurationMins: 10080 },
+      ],
+    },
+  });
+
+  // 1. decideDispatch picks Pro (conserve + warning) instead of pausing, while Ultra is hard-blocked as low
+  const plan = decideDispatch({
+    snapshot: snap,
+    policy,
+    request: { slot: 'worker', task: 'general', tier: 'T1' },
+    now: NOW,
+  });
+  assert.equal(plan.action, 'run');
+  assert.equal(plan.recommended.candidateId, 'pro-hydrogen');
+  assert.equal(plan.recommended.quotaState, 'conserve');
+  assert.ok(plan.recommended.warnings.some((w) => /behind Even Pace/.test(w)));
+  const ultraAudit = plan.candidates.find((c) => c.candidateId === 'ultra-hydrogen');
+  assert.equal(ultraAudit.quotaState, 'low');
+  assert.equal(ultraAudit.eligible, false);
+
+  // 2. B-1 rebalanceTarget switches explicit Ultra (2.2% hard-blocked) to Pro (31% conserve)
+  const rebalanced = rebalanceTarget({
+    snapshot: snap,
+    policy,
+    requestedTarget: { providerInstanceId: 'antigravity', model: 'gemini-4-hydrogen', options: { thought_level: 'high' } },
+    role: 'implementation',
+    now: NOW,
+  });
+  assert.equal(rebalanced.changed, true);
+  assert.equal(rebalanced.target.providerInstanceId, 'antigravity_2');
+  assert.match(rebalanced.reason, /quota_blocked\(low\):ultra-hydrogen->pro-hydrogen/);
+
+  // 3. quality-first heavy slot: priority 1 Carbon in soft-conserve (35% left) must NOT downgrade to priority 2 healthy Opus
+  const heavySnap = makeSnapshot({
+    antigravity: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 5, resetsAt: hoursLater(4), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 65, resetsAt: hoursLater(84), windowDurationMins: 10080 },
+      ],
+    },
+    claudeAgent: {
+      windows: [
+        { id: 'five_hour', kind: 'session', usedPercent: 5, resetsAt: hoursLater(4), windowDurationMins: 300 },
+        { id: 'seven_day', kind: 'weekly', usedPercent: 10, resetsAt: hoursLater(84), windowDurationMins: 10080 },
+      ],
+    },
+  });
+  const heavyPlan = decideDispatch({
+    snapshot: heavySnap,
+    policy,
+    request: { slot: 'heavy', task: 'long', tier: 'T1' },
+    now: NOW,
+  });
+  assert.equal(heavyPlan.action, 'run');
+  assert.equal(heavyPlan.recommended.candidateId, 'ultra-carbon');
+  assert.equal(heavyPlan.recommended.quotaState, 'conserve');
 });
 
 test('B-1 rebalanceTarget: respects quality-first heavy slot, pinned flag, unmanaged models, and unknown snapshot (fail-open)', () => {

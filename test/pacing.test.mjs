@@ -77,9 +77,9 @@ test('short window guard & secondary overflow cap', () => {
   assert.equal(overflowEval.eligible, false);
 });
 
-test('Even Pace gives long tasks half the margin (-5) and normal tasks the full margin (-10)', () => {
+test('Even Pace is soft conserve (-5 long / -10 normal), while hardMinRemainingPercent hard-blocks near exhaustion', () => {
   // 84h left out of 168h => remainingTimePercent = 50%; paceBalance = remaining - 50
-  const evaluate = (remaining, task) => evaluateInstanceCandidate({
+  const evaluate = (remaining, task, pacingOverrides = {}) => evaluateInstanceCandidate({
     instance: {
       instanceId: 'claude',
       driver: 'claudeAgent',
@@ -95,19 +95,71 @@ test('Even Pace gives long tasks half the margin (-5) and normal tasks the full 
     },
     candidate: { model: 'claude-sonnet-4-5' },
     request: { task },
+    pacingConfig: { ...DEFAULT_PACING_CONFIG, ...pacingOverrides },
     now: NOW,
   });
 
-  // -4：普通与 long 都放行（旧版 long 零容差会拦）
+  // -4：普通与 long 都健康
   assert.equal(evaluate(46, 'slice').quotaState, 'available');
   assert.equal(evaluate(46, 'long').quotaState, 'available');
-  // -6：普通放行，long 拦下
+  // -6：普通健康，long 软配速 conserve（仍 eligible + 告警）
   assert.equal(evaluate(44, 'slice').quotaState, 'available');
-  const longLow = evaluate(44, 'long');
-  assert.equal(longLow.quotaState, 'low');
-  assert.equal(longLow.eligible, false);
-  // -11：都拦
-  assert.equal(evaluate(39, 'slice').quotaState, 'low');
+  const longConserve = evaluate(44, 'long');
+  assert.equal(longConserve.quotaState, 'conserve');
+  assert.equal(longConserve.eligible, true);
+  assert.ok(longConserve.warnings.some((w) => /behind Even Pace/.test(w)));
+  // -11（剩 39% > 默认 hardMinRemainingPercent 5%）：普通也软配速 conserve，不硬阻断
+  const sliceConserve = evaluate(39, 'slice');
+  assert.equal(sliceConserve.quotaState, 'conserve');
+  assert.equal(sliceConserve.eligible, true);
+  // 剩 2.2% < 默认硬保底 5%：硬停为 low
+  const hardBlocked = evaluate(2.2, 'slice');
+  assert.equal(hardBlocked.quotaState, 'low');
+  assert.equal(hardBlocked.eligible, false);
+  assert.ok(hardBlocked.blockers.some((b) => /hard floor/.test(b.reason)));
+  // hardMinRemainingPercent=0 时仅 0% 才硬停，2.2% 走软 conserve
+  const noHardFloor = evaluate(2.2, 'slice', { hardMinRemainingPercent: 0 });
+  assert.equal(noHardFloor.quotaState, 'conserve');
+  assert.equal(noHardFloor.eligible, true);
+  // 0% 无论 hardMinRemainingPercent 是否为 0 都硬停 exhausted
+  const zeroEval = evaluate(0, 'slice', { hardMinRemainingPercent: 0 });
+  assert.equal(zeroEval.quotaState, 'exhausted');
+  assert.equal(zeroEval.eligible, false);
+});
+
+test('missing resetsAt falls back to weeklyMinRemainingPercent/defaultMinRemainingPercent without conflicting with hardMinRemainingPercent', () => {
+  const noResetInstance = {
+    instanceId: 'antigravity_2',
+    driver: 'antigravity',
+    enabled: true,
+    status: 'ready',
+    checkedAt: new Date(NOW - 60_000).toISOString(),
+    windows: [
+      { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 85, remainingPercent: 15 },
+    ],
+    resetCredits: null,
+    budget: null,
+  };
+  // Default static fallback is 20% (> hardMinRemainingPercent 5%) -> blocks at 15%
+  const fallbackBlocked = evaluateInstanceCandidate({
+    instance: noResetInstance,
+    candidate: { model: 'gemini-4-hydrogen', pool: 'gemini' },
+    request: { task: 'slice' },
+    now: NOW,
+  });
+  assert.equal(fallbackBlocked.quotaState, 'low');
+  assert.equal(fallbackBlocked.eligible, false);
+
+  // Explicit instance weeklyMinRemainingPercent: 10 allows 15% when above hardMinRemainingPercent: 5
+  const fallbackAllowed = evaluateInstanceCandidate({
+    instance: noResetInstance,
+    instancePolicy: { weeklyMinRemainingPercent: 10 },
+    candidate: { model: 'gemini-4-hydrogen', pool: 'gemini' },
+    request: { task: 'slice' },
+    now: NOW,
+  });
+  assert.equal(fallbackAllowed.quotaState, 'available');
+  assert.equal(fallbackAllowed.eligible, true);
 });
 
 test('reset credits provide credit_low / credit_redeem and skip near natural reset', () => {
