@@ -74,6 +74,7 @@
   const CHANNELS = {
     claude: ['Claude Code', VENDORS.anthropic.color], antigravity: ['Antigravity', VENDORS.google.color],
     codex: ['Codex', VENDORS.openai.color], grok: ['Grok CLI', VENDORS.xai.color], opencode: ['OpenCode', VENDORS.other.color],
+    cursor: ['Cursor', VENDORS.other.color], pi: ['Pi', VENDORS.other.color], muse: ['Muse Code', VENDORS.other.color],
   };
   const EM_DASH = '—';
   const KEY_LANG = 'modelpace:lang';
@@ -138,28 +139,37 @@
     const [label, color] = CHANNELS[provider] ?? [provider, VENDORS.other.color];
     return { label, color };
   };
+  // 网关别名不是模型自己的名字。
+  const NAME_ALIASES = { 'deepseek-flash': 'DeepSeek V4.1 Flash' };
+  const EFFORT_SUFFIX = /-(extra-low|xhigh|high|medium|low|minimal)$/;
   function titleToken(token) {
     const lower = token.toLowerCase();
     if (lower === 'gpt') return 'GPT';
     if (lower === 'oss') return 'OSS';
     if (lower === 'deepseek') return 'DeepSeek';
+    if (/^v\d/.test(lower)) return `V${token.slice(1)}`;
     if (/^\d+[a-z]$/.test(lower)) return token.toUpperCase();
     return token.charAt(0).toUpperCase() + token.slice(1);
   }
+  /** "claude-opus-5-5" 写成 "Claude Opus 5.5"；effort 后缀保留在括号里。 */
   function displayName(model) {
-    const id = model.slice(model.lastIndexOf('/') + 1).replace(/-\d{8}$/, '');
+    const id = model.slice(model.lastIndexOf('/') + 1);
+    if (NAME_ALIASES[id]) return NAME_ALIASES[id];
+    const effort = EFFORT_SUFFIX.exec(id)?.[1];
+    const base = id.replace(EFFORT_SUFFIX, '').replace(/-\d{8}$/, '').replace(/-build$/, '');
     const words = [];
     let digits = [];
     const flush = () => { if (digits.length) words.push(digits.join('.')); digits = []; };
-    for (const token of id.split('-')) {
+    for (const token of base.split('-')) {
       if (/^\d+$/.test(token)) { digits.push(token); continue; }
       flush();
       words.push(titleToken(token));
     }
     flush();
-    return words[0] === 'GPT' && words[1] && /^(\d|OSS$)/.test(words[1])
+    const name = words[0] === 'GPT' && words[1] && /^(\d|OSS$)/.test(words[1])
       ? [`GPT-${words[1]}`, ...words.slice(2)].join(' ')
       : words.join(' ');
+    return effort ? `${name} (${effort})` : name;
   }
   const rowKey = (row) => JSON.stringify([row.provider, row.model, row.tier ?? null]);
   const rowName = (row) => `${displayName(row.model)}${row.tier ? ` (${row.tier})` : ''}`;

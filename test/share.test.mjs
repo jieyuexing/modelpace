@@ -12,6 +12,8 @@ import {
 } from '../src/index.mjs';
 import { withT3Session } from '../src/adapters/t3-auto.mjs';
 import { runCli } from '../bin/modelpace.mjs';
+import { renderDashboardHtml } from '../src/index.mjs';
+import { runDashboardClient } from './helpers/fake-dom.mjs';
 
 const NOW = Date.parse('2026-12-11T04:00:00Z');
 
@@ -106,4 +108,26 @@ test('renderSharePng draws a 2x PNG from the ranking in either language, and ref
     assert.equal(png.readUInt32BE(16), 2400);
   }
   await assert.rejects(() => renderSharePng({ speed: { ...speed, ranking: [] }, lang: 'en', now: NOW }), /No rows to draw/);
+});
+
+test('the client names models and clients like the T3 usage page did', async () => {
+  const cases = [
+    ['claude', 'claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (high)', 'Claude Code'],
+    ['claude', 'claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 'Claude Code'],
+    ['codex', 'gpt-oss-120b-medium', 'GPT-OSS 120B (medium)', 'Codex'],
+    ['grok', 'grok-4.6-build', 'Grok 4.6', 'Grok CLI'],
+    ['opencode', 'deepseek-flash', 'DeepSeek V4.1 Flash', 'OpenCode'],
+    ['pi', 'lmstudio/qwen4-35b-a3b', 'Qwen4 35B A3b', 'Pi'],
+    ['cursor', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'Cursor'],
+    ['muse', 'deepseek-v4-pro', 'DeepSeek V4 Pro', 'Muse Code'],
+  ];
+  const ranking = rankSpeedRows(cases.map(([provider, model], index) => speedRow(provider, model, 100 - index * 5, 25)));
+  const page = runDashboardClient(renderDashboardHtml({ speedRanking: ranking, options: { now: NOW } }));
+  await page.buttons('Speed Leaderboard')[0].click();
+  await page.buttons('Share Image')[0].click();
+  await page.flush();
+  for (const [, , name, channel] of cases) {
+    assert.ok(page.drawn.texts.includes(name), name);
+    assert.ok(page.drawn.texts.includes(channel), channel);
+  }
 });

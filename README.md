@@ -46,6 +46,8 @@ npx github:jieyuexing/modelpace speed --days 7 --format png --lang en --out spee
 npx github:jieyuexing/modelpace speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png --lang zh --hide pi/ --out speed.png
 ```
 
+`--source t3` needs a T3 Code build whose usage summary carries per-request speed (the fork t3code-cn has it; a server without it fails with `T3_NO_REQUEST_SPEED`, use the default `--source local` then).
+
 The image shows model names, client labels and numbers only: no machine name, user name, path or session title. `--hide` leaves out rows (matched on `provider/model`) before ranking.
 
 Or run from a local clone:

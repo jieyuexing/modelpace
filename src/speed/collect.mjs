@@ -44,8 +44,8 @@ export function formatSpeedText(speed, { lang = 'en' } = {}) {
   const showCache = speed.ranking.some((row) => row.cacheHitRate !== null && row.cacheHitRate !== undefined);
   const lines = [
     zh
-      ? `速度排行（近 ${speed.days} 天，长输出 ≥1000 token 请求的 tok/s 中位数）`
-      : `Speed leaderboard (last ${speed.days} days, median tok/s of requests with >=1000 output tokens)`,
+      ? `速度排行（${speed.sinceDay ? `${speed.sinceDay} 至 ${speed.untilDay}` : `近 ${speed.days} 天`}，长输出 ≥1000 token 请求的 tok/s 中位数）`
+      : `Speed leaderboard (${speed.sinceDay ? `${speed.sinceDay} to ${speed.untilDay}` : `last ${speed.days} days`}, median tok/s of requests with >=1000 output tokens)`,
   ];
   speed.ranking.forEach((row, index) => {
     const cache = showCache ? ` cache=${fmtCache(row.cacheHitRate)}` : '';

@@ -137,7 +137,7 @@ node ./bin/modelpace.mjs speed --format html --out speed.html
 
 # 不开浏览器直接出 1200px @2x 分享图（需要 Chrome 或 Chromium，可用 MODELPACE_CHROME 指定）
 node ./bin/modelpace.mjs speed --days 7 --format png --lang zh --out speed.png
-# 读本机 T3 Code 的用量（含它读得到的全部通道，如 Antigravity、Pi），可指定任意时段；需 T3 Code 在运行
+# 读本机 T3 Code 的用量（含它读得到的全部通道，如 Antigravity、Pi），可指定任意时段；需 T3 Code 在运行，且其用量摘要带单次请求速度（t3code-cn 有；没有时报 T3_NO_REQUEST_SPEED，改用默认的 --source local）
 node ./bin/modelpace.mjs speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png --lang zh --hide pi/ --out speed.png
 
 # 零配置：连本机 T3 规划，并把实测速度并入决策

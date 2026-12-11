@@ -1,6 +1,6 @@
 ---
 name: modelpace
-description: Choose which T3 Code provider instance and model should take a delegated task, using live quota pacing and past acceptance records, and record the verified outcome afterwards. Use before calling delegate_task when more than one provider/model could take the work or quota may be tight, and after independently verifying a delegated result. Triggers on requests such as "which model should run this", "dispatch this task", "check my quota before delegating", "record this result", "which model passes more often".
+description: Choose which T3 Code provider instance and model should take a delegated task, using live quota pacing and past acceptance records, and record the verified outcome afterwards. Use before calling delegate_task when more than one provider/model could take the work or quota may be tight, and after independently verifying a delegated result. Also draws the shareable model speed leaderboard picture (T3 data share) for any time window. Triggers on requests such as "which model should run this", "dispatch this task", "check my quota before delegating", "record this result", "which model passes more often", "which model is fastest", "make a speed ranking share image".
 license: MIT
 compatibility: Needs Node.js 22+ and the modelpace CLI or its MCP server (dispatch_plan, dispatch_record, dispatch_scores, dispatch_speed). Live quota needs a running T3 Code; replaying a saved snapshot works offline.
 ---
@@ -86,7 +86,7 @@ modelpace speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png -
 modelpace speed --days 7 --format png --lang en --out speed.png   # local logs only, no T3 needed
 ```
 
-`--source t3` asks the running local T3 Code for its usage (more channels than the log scan: Antigravity, Pi) and accepts any `--since`/`--until` (YYYY-MM-DD); ask the user first because it issues a short `diagnostics:read` session. Needs Chrome or Chromium (`MODELPACE_CHROME`). `--hide pi/,private` leaves out rows by `provider/model` substring. The picture has no machine, user, path or session names, but look at it before sending it anywhere: unknown providers print as they are named.
+`--source t3` asks the running local T3 Code for its usage (more channels than the log scan: Antigravity, Pi) and accepts any `--since`/`--until` (YYYY-MM-DD); ask the user first because it issues a short `diagnostics:read` session. It needs a T3 Code build that reports request speed (the usage page's Speed section, t3code-cn); upstream T3 Code fails with `T3_NO_REQUEST_SPEED`, so use `--source local` there. Needs Chrome or Chromium (`MODELPACE_CHROME`). `--hide pi/,private` leaves out rows by `provider/model` substring. The picture has no machine, user, path or session names, but look at it before sending it anywhere: unknown providers print as they are named.
 
 For a visual overview run `modelpace dashboard --t3-auto --out dashboard.html` and render the file with `html_render`.
 
