@@ -131,9 +131,14 @@ node ./bin/modelpace.mjs scores --scores demo-scores.jsonl
 ## Speed 与仪表盘
 
 ```bash
-# 本机速度排行（text | json | html）
+# 本机速度排行（text | json | html | png）
 node ./bin/modelpace.mjs speed --days 30
 node ./bin/modelpace.mjs speed --format html --out speed.html
+
+# 不开浏览器直接出 1200px @2x 分享图（需要 Chrome 或 Chromium，可用 MODELPACE_CHROME 指定）
+node ./bin/modelpace.mjs speed --days 7 --format png --lang zh --out speed.png
+# 读本机 T3 Code 的用量（含它读得到的全部通道，如 Antigravity、Pi），可指定任意时段；需 T3 Code 在运行
+node ./bin/modelpace.mjs speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png --lang zh --hide pi/ --out speed.png
 
 # 零配置：连本机 T3 规划，并把实测速度并入决策
 node ./bin/modelpace.mjs plan --t3-auto --speed-scan --task slice

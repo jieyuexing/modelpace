@@ -1,6 +1,6 @@
 # modelpace
 
-> Zero-dependency Node.js (>= 22) CLI and MCP server: scans local Claude Code, Codex, OpenCode and Antigravity session logs for real tok/s speed & cache-hit leaderboards (with 2x PNG Share Image export), and recommends T3 Code multi-model delegation targets from live quota pacing (Even Pace, reset credits) and Bayesian acceptance scores. It only advises; the calling agent still runs `delegate_task`.
+> Zero-dependency Node.js (>= 22) CLI and MCP server: scans local Claude Code, Codex, OpenCode and Antigravity session logs for real tok/s speed & cache-hit leaderboards (with 2x PNG Share Image export, also headless: `speed --format png`, optionally from the local T3 Code's usage via `--source t3`), and recommends T3 Code multi-model delegation targets from live quota pacing (Even Pace, reset credits) and Bayesian acceptance scores. It only advises; the calling agent still runs `delegate_task`.
 
 Start with AGENTS.md: it covers install, the validate / plan / record loop, MCP setup for Claude Code and Codex, data and privacy, and troubleshooting. Commands in this index are runnable from a clone with `node ./bin/modelpace.mjs`.
 

@@ -453,7 +453,7 @@
     y += 12; text(s.brand, PAD, y + lh / 2, { size: 15, color: '#c5ccd8' }); y += lh;
     return y + 40;
   }
-  function renderShareBlob(share) {
+  function renderShareCanvas(share) {
     const scratch = document.createElement('canvas').getContext('2d');
     const height = Math.ceil(drawShare(scratch, share, 0));
     const canvas = document.createElement('canvas');
@@ -461,6 +461,10 @@
     const ctx = canvas.getContext('2d');
     ctx.scale(SCALE, SCALE);
     drawShare(ctx, share, height);
+    return canvas;
+  }
+  function renderShareBlob(share) {
+    const canvas = renderShareCanvas(share);
     return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('encode'))), 'image/png'));
   }
 
@@ -547,6 +551,12 @@
   }
 
   render();
+  if (data.sharePng) {
+    // 无头导出：命令行用 Chrome 的 --dump-dom 取走这段文本，不经任何点击。
+    lang = data.sharePng.lang;
+    const share = buildShare(shareOptions());
+    document.body.append(h('pre', { id: 't3d-share-png' }, share.rows.length ? renderShareCanvas(share).toDataURL('image/png') : 'EMPTY'));
+  }
   if (data.live) {
     // 独立服务走 fetch；在宿主插件视图里没有同源接口，改经桥取数。
     const fetchData = async () => {

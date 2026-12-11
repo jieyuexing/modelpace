@@ -79,7 +79,16 @@ modelpace scores
 modelpace speed --days 30
 ```
 
-`scores` shows pass rate with a 90% interval, sample count, median duration and cost per executor and task. `speed` ranks models by tok/s measured from local session logs; rows marked `lowSample` (fewer than 20 long requests) are not used as tie-breakers. For a visual overview run `modelpace dashboard --t3-auto --out dashboard.html` and render the file with `html_render`.
+`scores` shows pass rate with a 90% interval, sample count, median duration and cost per executor and task. `speed` ranks models by tok/s measured from local session logs; rows marked `lowSample` (fewer than 20 long requests) are not used as tie-breakers. Share picture of the speed leaderboard (the 1200px @2x PNG the dashboard's Share Image button saves), without opening a browser tab:
+
+```bash
+modelpace speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png --lang zh --out speed.png
+modelpace speed --days 7 --format png --lang en --out speed.png   # local logs only, no T3 needed
+```
+
+`--source t3` asks the running local T3 Code for its usage (more channels than the log scan: Antigravity, Pi) and accepts any `--since`/`--until` (YYYY-MM-DD); ask the user first because it issues a short `diagnostics:read` session. Needs Chrome or Chromium (`MODELPACE_CHROME`). `--hide pi/,private` leaves out rows by `provider/model` substring. The picture has no machine, user, path or session names, but look at it before sending it anywhere: unknown providers print as they are named.
+
+For a visual overview run `modelpace dashboard --t3-auto --out dashboard.html` and render the file with `html_render`.
 
 ## 4. Multi-lane and unattended runs
 

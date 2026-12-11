@@ -91,11 +91,12 @@ export function buildDashboardData({ decision = null, snapshot = null, policy = 
   return {
     generatedAt: new Date(nowMs).toISOString(),
     live: options.live === true,
+    ...(options.sharePng ? { sharePng: { lang: options.sharePng.lang } } : {}),
     quota: quotaView(snapshot, nowMs, disabled),
     speed: {
       days,
-      sinceDay: day(nowMs - days * DAY_MS),
-      untilDay: day(nowMs),
+      sinceDay: options.sinceDay ?? day(nowMs - days * DAY_MS),
+      untilDay: options.untilDay ?? day(nowMs),
       ranking: speedRanking,
       warnings: options.warnings ?? [],
     },

@@ -37,6 +37,17 @@ npx github:jieyuexing/modelpace speed --days 30
 npx github:jieyuexing/modelpace speed --days 30 --format html --out speed.html
 ```
 
+Share Image without a browser tab (headless Chrome or Chromium, `MODELPACE_CHROME` overrides the path):
+
+```bash
+# Local logs: Claude Code, Codex, OpenCode, Antigravity events
+npx github:jieyuexing/modelpace speed --days 7 --format png --lang en --out speed.png
+# The local T3 Code's own usage (adds every channel it reads, e.g. Antigravity and Pi), any window; needs a running T3 Code
+npx github:jieyuexing/modelpace speed --source t3 --since 2026-12-01 --until 2026-12-07 --format png --lang zh --hide pi/ --out speed.png
+```
+
+The image shows model names, client labels and numbers only: no machine name, user name, path or session title. `--hide` leaves out rows (matched on `provider/model`) before ranking.
+
 Or run from a local clone:
 
 ```bash

@@ -24,6 +24,17 @@ export async function collectSpeed({ days = 30, now = Date.now(), scan = {}, sco
   };
 }
 
+/** 按 `provider/model` 子串（不分大小写）藏掉行，藏掉的行不进 metrics，也不计入“未列出”。 */
+export function hideSpeedRows(speed, patterns) {
+  const needles = patterns.map((text) => text.trim().toLowerCase()).filter(Boolean);
+  if (needles.length === 0) return speed;
+  const ranking = speed.ranking.filter((row) => {
+    const name = `${row.provider}/${row.model}`.toLowerCase();
+    return !needles.some((needle) => name.includes(needle));
+  });
+  return { ...speed, ranking, metrics: toSpeedMetricsMap(ranking) };
+}
+
 const fmt = (value, digits = 1) => (value === null || value === undefined ? '-' : Number(value).toFixed(digits));
 const fmtCache = (rate) => (rate === null || rate === undefined ? '—' : `${(rate * 100).toFixed(1)}%`);
 

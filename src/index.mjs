@@ -47,5 +47,7 @@ export {
   toSpeedMetricsMap,
 } from './speed/histogram.mjs';
 export { resolveSpeedPaths, scanSpeed } from './speed/scanner.mjs';
-export { collectSpeed, formatSpeedText } from './speed/collect.mjs';
+export { collectSpeed, formatSpeedText, hideSpeedRows } from './speed/collect.mjs';
+export { collectSpeedFromT3, resolveWindow } from './speed/t3-source.mjs';
+export { findChrome, renderSharePng } from './speed/share-png.mjs';
 export { buildDashboardData, renderDashboardHtml, startDashboardServer } from './ui/dashboard.mjs';

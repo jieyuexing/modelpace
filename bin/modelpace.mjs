@@ -10,7 +10,10 @@ import {
   formatDispatchScores,
   formatDecisionText,
   collectSpeed,
+  collectSpeedFromT3,
   formatSpeedText,
+  hideSpeedRows,
+  renderSharePng,
   renderDashboardHtml,
   startDashboardServer,
 } from '../src/index.mjs';
@@ -51,8 +54,13 @@ Plan options:
   --lang en|zh          Output language (default: en)
 
 Speed options:
-  --days N              Window in days (default: 30)
-  --format text|json|html   Output format (default: text)
+  --days N              Window in days (default: 30; today counts as the last day)
+  --source local|t3     local: scan session logs (default); t3: ask the local T3 Code for its usage (Claude Code, Codex, OpenCode, Antigravity, Pi ...)
+  --since DAY --until DAY   Exact window YYYY-MM-DD (needs --source t3)
+  --hide TEXT[,TEXT]    Leave out rows whose provider/model contains TEXT (case-insensitive)
+  --t3-origin URL       T3 server origin for --source t3 (default: the running local server)
+  --format text|json|html|png   Output format (default: text); png is the 1200px @2x Share Image, needs --out and Chrome or Chromium (MODELPACE_CHROME)
+  --lang en|zh          Language of text output and the png
   --out FILE            Write the output to FILE instead of stdout
   --scores FILE         Add the Dispatch Pass column from an acceptance ledger
 
@@ -357,28 +365,40 @@ export async function runCli(
   }
 
   if (cmd === 'speed') {
-    const { opts } = parseFlags(rest, ['--days', '--format', '--out', '--scores', '--config', '--lang']);
+    const { opts } = parseFlags(rest, [
+      '--days', '--since', '--until', '--source', '--hide', '--t3-origin', '--format', '--out', '--scores', '--config', '--lang',
+    ]);
     const format = opts.format ?? 'text';
     const lang = opts.lang ?? 'en';
-    if (!['text', 'json', 'html'].includes(format)) throw new Error('--format must be text, json or html');
+    const source = opts.source ?? 'local';
+    if (!['text', 'json', 'html', 'png'].includes(format)) throw new Error('--format must be text, json, html or png');
     if (!['en', 'zh'].includes(lang)) throw new Error('--lang must be en or zh');
+    if (!['local', 't3'].includes(source)) throw new Error('--source must be local or t3');
+    if (source === 'local' && (opts.since || opts.until)) throw new Error('--since and --until need --source t3');
+    if (format === 'png' && !opts.out) throw new Error('--format png needs --out FILE');
     const days = resolveDays(opts.days, '--days');
     const { policy } = loadConfig(opts.config, env);
     const currentMs = now();
-    const speed = await collectSpeed({
-      days,
-      now: currentMs,
-      scoresFile: opts.scores ?? env.MODELPACE_SCORES,
-      scoring: policy.scoring,
-      env,
-    });
+    const scoring = { scoresFile: opts.scores ?? env.MODELPACE_SCORES, scoring: policy.scoring, env };
+    const collected = source === 't3'
+      ? await collectSpeedFromT3({ days, sinceDay: opts.since, untilDay: opts.until, now: currentMs, origin: opts['t3-origin'], ...scoring })
+      : await collectSpeed({ days, now: currentMs, ...scoring });
+    const speed = hideSpeedRows(collected, (opts.hide ?? '').split(','));
+    if (format === 'png') {
+      const png = await renderSharePng({ speed, lang, now: currentMs, env });
+      const outPath = path.resolve(opts.out);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, png);
+      write(`Wrote ${outPath}\n`);
+      return 0;
+    }
     let output;
     if (format === 'json') {
       output = JSON.stringify({ days, ranking: speed.ranking, metrics: speed.metrics, sources: speed.sources, warnings: speed.warnings }, null, 2) + '\n';
     } else if (format === 'html') {
       output = renderDashboardHtml({
         speedRanking: speed.ranking,
-        options: { now: currentMs, days, warnings: speed.warnings },
+        options: { now: currentMs, days, warnings: speed.warnings, sinceDay: speed.sinceDay, untilDay: speed.untilDay },
       });
     } else {
       output = formatSpeedText(speed, { lang }).join('\n') + '\n';

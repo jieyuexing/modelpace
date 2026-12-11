@@ -404,32 +404,23 @@ async function refreshStaleTargets({
 }
 
 /**
- * 零配置连接本机 T3 Code：经官方 CLI 签发 2 分钟、仅含 orchestration:read 的会话令牌，拉取 server.getConfig；
- * 仅当显式传入 refreshTimeoutMs > 0 且存在启用实例的额度缺失、过期或命中可重试的 unavailable 探针（超出冷却期）时，
- * 才调用 server.refreshProviders 并轮询 server.getConfig
- * （全部完成、至少一个完成且随后 10 秒无新进展、或到达上限即停；刷新/轮询出错返回最后一次成功读到的配置），
+ * 经本机官方 CLI 签发只含 `scope` 的 2 分钟会话令牌，把本机服务 origin 与令牌交给 `use`，
  * 无论成败都吊销该会话。不读取任何凭据或 auth 缓存文件。
  */
-export async function fetchT3AutoConfig({
-  env = process.env,
-  homeDir = os.homedir(),
-  baseDir,
-  origin,
-  cli,
-  policy = null,
-  now = Date.now,
-  monotonicNow = Date.now,
-  sleep = defaultSleep,
-  run = (file, args, options) => execFileAsync(file, args, options),
-  connect = connectT3,
-  fetchConfig,
-  timeoutMs = 15_000,
-  refreshTimeoutMs = DEFAULT_REFRESH_TIMEOUT_MS,
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  platform = process.platform,
-} = {}) {
-  const readNow = typeof now === 'function' ? now : () => now;
-  const readMonotonic = typeof monotonicNow === 'function' ? monotonicNow : () => monotonicNow;
+export async function withT3Session(
+  {
+    scope,
+    env = process.env,
+    homeDir = os.homedir(),
+    baseDir,
+    origin,
+    cli,
+    run = (file, args, options) => execFileAsync(file, args, options),
+    timeoutMs = 15_000,
+    platform = process.platform,
+  },
+  use,
+) {
   const resolvedBase = baseDir ?? env.T3CODE_HOME ?? path.join(homeDir, '.t3');
   const command = cli ?? discoverT3Cli({ env, homeDir });
   const serverOrigin = discoverT3Origin({ baseDir: resolvedBase, origin: origin ?? env.MODELPACE_ORIGIN });
@@ -450,7 +441,7 @@ export async function fetchT3AutoConfig({
 
   let issued;
   try {
-    const { stdout } = await exec(['auth', 'session', 'issue', '--scope', SESSION_SCOPE, '--ttl', SESSION_TTL, '--label', SESSION_LABEL, '--json']);
+    const { stdout } = await exec(['auth', 'session', 'issue', '--scope', scope, '--ttl', SESSION_TTL, '--label', SESSION_LABEL, '--json']);
     issued = JSON.parse(String(stdout));
   } catch {
     throw new T3RpcError('Failed to issue a temporary T3 session via the local T3 CLI', { code: 'T3_ISSUE_FAILED' });
@@ -460,49 +451,84 @@ export async function fetchT3AutoConfig({
   }
 
   try {
-    if (fetchConfig) {
-      return await fetchConfig({ origin: serverOrigin, bearer: issued.token, timeoutMs });
-    }
-    const initController = new AbortController();
-    const initTimer = setTimeout(() => initController.abort(), timeoutMs);
-    let rpc;
-    let config;
-    try {
-      rpc = await connect({
-        origin: serverOrigin,
-        bearer: issued.token,
-        timeoutMs: refreshTimeoutMs > 0 ? timeoutMs + refreshTimeoutMs + 5_000 : timeoutMs,
-        signal: initController.signal,
-      });
-      const getConfig = () => rpc.call('server.getConfig', {}).then((exit) => validateT3ServerConfig(unwrapRpcExit(exit)));
-      config = await getConfig();
-      clearTimeout(initTimer);
-
-      if (!(refreshTimeoutMs > 0)) return config;
-
-      const plan = findStaleRefreshPlan(config, policy, readNow());
-      if (plan.staleProviderIds.length === 0 && plan.staleSourceAccountKeys.length === 0) {
-        return config;
-      }
-
-      return await refreshStaleTargets({
-        rpc,
-        getConfig,
-        initialConfig: config,
-        plan,
-        policy,
-        readNow,
-        monotonicNow: readMonotonic,
-        sleep,
-        refreshTimeoutMs,
-        pollIntervalMs,
-      });
-    } finally {
-      clearTimeout(initTimer);
-      rpc?.close();
-    }
+    return await use({ origin: serverOrigin, bearer: issued.token });
   } finally {
     // 失败时不掩盖原错误，令牌自身 2 分钟后也会过期。
     await exec(['auth', 'session', 'revoke', issued.sessionId]).catch(() => {});
   }
+}
+
+/**
+ * 零配置连接本机 T3 Code：经官方 CLI 签发 2 分钟、仅含 orchestration:read 的会话令牌，拉取 server.getConfig；
+ * 仅当显式传入 refreshTimeoutMs > 0 且存在启用实例的额度缺失、过期或命中可重试的 unavailable 探针（超出冷却期）时，
+ * 才调用 server.refreshProviders 并轮询 server.getConfig
+ * （全部完成、至少一个完成且随后 10 秒无新进展、或到达上限即停；刷新/轮询出错返回最后一次成功读到的配置），
+ * 无论成败都吊销该会话。不读取任何凭据或 auth 缓存文件。
+ */
+export async function fetchT3AutoConfig({
+  env = process.env,
+  homeDir = os.homedir(),
+  baseDir,
+  origin,
+  cli,
+  policy = null,
+  now = Date.now,
+  monotonicNow = Date.now,
+  sleep = defaultSleep,
+  run,
+  connect = connectT3,
+  fetchConfig,
+  timeoutMs = 15_000,
+  refreshTimeoutMs = DEFAULT_REFRESH_TIMEOUT_MS,
+  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  platform = process.platform,
+} = {}) {
+  const readNow = typeof now === 'function' ? now : () => now;
+  const readMonotonic = typeof monotonicNow === 'function' ? monotonicNow : () => monotonicNow;
+  return withT3Session(
+    { scope: SESSION_SCOPE, env, homeDir, baseDir, origin, cli, run, timeoutMs, platform },
+    async ({ origin: serverOrigin, bearer }) => {
+      if (fetchConfig) {
+        return await fetchConfig({ origin: serverOrigin, bearer, timeoutMs });
+      }
+      const initController = new AbortController();
+      const initTimer = setTimeout(() => initController.abort(), timeoutMs);
+      let rpc;
+      let config;
+      try {
+        rpc = await connect({
+          origin: serverOrigin,
+          bearer,
+          timeoutMs: refreshTimeoutMs > 0 ? timeoutMs + refreshTimeoutMs + 5_000 : timeoutMs,
+          signal: initController.signal,
+        });
+        const getConfig = () => rpc.call('server.getConfig', {}).then((exit) => validateT3ServerConfig(unwrapRpcExit(exit)));
+        config = await getConfig();
+        clearTimeout(initTimer);
+
+        if (!(refreshTimeoutMs > 0)) return config;
+
+        const plan = findStaleRefreshPlan(config, policy, readNow());
+        if (plan.staleProviderIds.length === 0 && plan.staleSourceAccountKeys.length === 0) {
+          return config;
+        }
+
+        return await refreshStaleTargets({
+          rpc,
+          getConfig,
+          initialConfig: config,
+          plan,
+          policy,
+          readNow,
+          monotonicNow: readMonotonic,
+          sleep,
+          refreshTimeoutMs,
+          pollIntervalMs,
+        });
+      } finally {
+        clearTimeout(initTimer);
+        rpc?.close();
+      }
+    },
+  );
 }
