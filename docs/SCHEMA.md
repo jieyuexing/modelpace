@@ -15,7 +15,7 @@ Without `--config` (or `MODELPACE_CONFIG`) the built-in default policy is used: 
 | `defaultTier` | string \| null | Tier used when the request has none; must be listed in `tiers`. |
 | `taskToSlot` | object | Maps a task (`general`, `research`, `review`, `slice`, `long`) to a slot name. |
 | `instances` | object | Per T3 provider-instance policy, keyed by instance id (see below). |
-| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates; optional `slots.<name>.balanceMode` (`quality-first` default, or `pace-first` for peer-pool load balancing across equal-`priority` candidates). |
+| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates; optional `slots.<name>.balanceMode` (`quality-first` default, or `pace-first` for peer-pool load balancing across equal-`priority` candidates) and `slots.<name>.maxTier` (highest tier ceiling allowed for slot candidates and `failoverTarget` slot inference, must exist in `tiers`). |
 | `pacing` | object | Even Pace and freshness thresholds (see below). |
 | `scoring` | object | Acceptance-score settings (see below). |
 
@@ -28,11 +28,14 @@ The key is the T3 provider instance id (official defaults equal the driver name,
 | `driver` | string | T3 driver kind. Used when the snapshot does not carry one. |
 | `enabled` | boolean | `false` disables every candidate on this instance. |
 | `tiers` | string[] | Tiers allowed on this instance; omit for all. |
+| `modelTiers` | object | Optional map of model slug (or `"*"` fallback) to a tier in `tiers`. Used by `failoverTarget` for slot inference and fail-closed tier checks. |
 | `tasks` | string[] | Tasks allowed on this instance; omit for all. |
 | `shortWindowMaxUsedPercent` | 0..100 | Skip when a short (session) window is used beyond this. |
 | `weeklyMinRemainingPercent` | 0..100 | Floor for the weekly window's effective remaining percent. |
 | `allowUnmetered` | boolean | When `true`, allows a ready, authenticated instance whose usage limits are reported as `unsupported` (`not_applicable`) to run as `available` without quota windows. `unavailable` / `disabled` instances are still blocked. Default `false`. |
 | `scoreProvider` | string | Provider name used in the score identity. Defaults to the driver, then the instance id. |
+
+> Programmatic exports (`src/index.mjs`): besides `decideDispatch` and `rebalanceTarget`, `failoverTarget({ snapshot, policy, currentTarget, slot, task, tier, trigger: "turn_boundary" | "usage_limit", resetAt, minResetWaitMinutes = 60, pinned })` selects a same-slot, fail-closed tier-compliant healthy substitute (preferring non-`conserve` peers) when a long-window reset exceeds `minResetWaitMinutes`, and fails open (`changed: false`) otherwise.
 
 ### `slots.<name>.candidates[]`
 

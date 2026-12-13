@@ -1,4 +1,5 @@
 import { decideDispatch } from './decide.mjs';
+import { evaluateInstanceCandidate, parseTimestampMs } from './pacing.mjs';
 import { normalizePolicy } from './policy.mjs';
 import { TASKS } from './scores.mjs';
 
@@ -98,6 +99,125 @@ function findMatchingSlot(policy, { explicitSlot, task, requestedInstanceId, req
   }
 
   return preferredSlot && policy.slots[preferredSlot] ? preferredSlot : null;
+}
+
+function toTimestampMs(value) {
+  if (value == null) return null;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  return parseTimestampMs(value);
+}
+
+function getModelTier(policy, instanceId, model) {
+  const modelTiers = policy.instances[instanceId]?.modelTiers;
+  if (!isObject(modelTiers)) return null;
+  if (model && typeof modelTiers[model] === 'string') return modelTiers[model];
+  if (typeof modelTiers['*'] === 'string') return modelTiers['*'];
+  return null;
+}
+
+function compareTiers(policy, tierA, tierB) {
+  if (!tierA || !tierB) return null;
+  const idxA = policy.tiers.indexOf(tierA);
+  const idxB = policy.tiers.indexOf(tierB);
+  if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+  const matchA = /^T(\d+)$/i.exec(String(tierA).trim());
+  const matchB = /^T(\d+)$/i.exec(String(tierB).trim());
+  if (matchA && matchB) return Number(matchA[1]) - Number(matchB[1]);
+  return null;
+}
+
+function findFailoverSlot(policy, { explicitSlot, task, currentInstanceId, currentModel }) {
+  if (explicitSlot && policy.slots[explicitSlot]) {
+    return explicitSlot;
+  }
+  const matched = findMatchingSlot(policy, {
+    explicitSlot: null,
+    task,
+    requestedInstanceId: currentInstanceId,
+    requestedModel: currentModel,
+  });
+  if (matched) return matched;
+
+  if (!currentModel) return null;
+  const inst = policy.instances[currentInstanceId];
+  if (inst && inst.enabled === false) return null;
+  const currentModelTier = getModelTier(policy, currentInstanceId, currentModel);
+  if (!currentModelTier) return null;
+
+  const preferredSlot = policy.taskToSlot[task];
+  const orderedSlots = [
+    ...(policy.slots.lead ? ['lead'] : []),
+    ...(preferredSlot && preferredSlot !== 'lead' && policy.slots[preferredSlot] ? [preferredSlot] : []),
+    ...Object.keys(policy.slots).filter((name) => name !== 'lead' && name !== preferredSlot),
+  ];
+
+  for (const name of orderedSlots) {
+    const slotDef = policy.slots[name];
+    if (!slotDef?.maxTier) continue;
+    const cmp = compareTiers(policy, currentModelTier, slotDef.maxTier);
+    if (cmp !== null && cmp <= 0) {
+      return name;
+    }
+  }
+  return null;
+}
+
+function matchesTierConstraints(policy, slotDef, rawCandidate, tier) {
+  const candModelTier = getModelTier(policy, rawCandidate.instanceId, rawCandidate.model);
+  const allowedTiers = rawCandidate.tiers ?? policy.instances[rawCandidate.instanceId]?.tiers ?? null;
+  const hasAllowedTiers = Array.isArray(allowedTiers) && allowedTiers.length > 0;
+
+  if (tier !== null) {
+    if (candModelTier) {
+      const cmp = compareTiers(policy, candModelTier, tier);
+      if (cmp === null || cmp > 0) return false;
+    } else if (hasAllowedTiers) {
+      if (!allowedTiers.includes(tier)) return false;
+    } else {
+      return false;
+    }
+  }
+  if (slotDef.maxTier) {
+    if (candModelTier) {
+      const cmp = compareTiers(policy, candModelTier, slotDef.maxTier);
+      if (cmp === null || cmp > 0) return false;
+    } else if (hasAllowedTiers) {
+      const meetsMaxTier = allowedTiers.some((t) => {
+        const cmp = compareTiers(policy, t, slotDef.maxTier);
+        return cmp !== null && cmp <= 0;
+      });
+      if (!meetsMaxTier) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveCurrentEval({ snapshot, policy, slotDef, currentInstanceId, currentModel, task, tier, nowMs }) {
+  const rawCand = slotDef.candidates.find(
+    (c) =>
+      isCandidateEnabled(policy, c) &&
+      c.instanceId === currentInstanceId &&
+      (!currentModel || c.model === currentModel),
+  );
+  const instancePolicy = policy.instances[currentInstanceId] ?? {};
+  const instance = snapshot?.instances?.[currentInstanceId] ?? null;
+  const evalResult = evaluateInstanceCandidate({
+    instance,
+    instancePolicy,
+    candidate: rawCand ?? {
+      instanceId: currentInstanceId,
+      model: currentModel,
+    },
+    request: { task, tier },
+    pacingConfig: policy.pacing,
+    now: nowMs,
+  });
+  return { instance, instancePolicy, evalResult };
 }
 
 /**
@@ -312,6 +432,255 @@ export function rebalanceTarget({
     reason: triggerReason,
     selectedCandidateId: best.candidateId,
     originalCandidateId: reqCand.candidateId,
+    decision,
+  };
+}
+
+/**
+ * 跨号故障转移纯函数：
+ * 在撞限（usage_limit）或轮次边界（turn_boundary）决定是否将已有会话切到同槽位、同/更高安全档位的健康替代号；
+ * 优先选非 conserve 候选（仅当全部替补都在 conserve 时才退回 rankedEligible 首位），未命中条件一律 fail-open。
+ */
+export function failoverTarget({
+  snapshot,
+  policy: rawPolicy,
+  scoresSummary = null,
+  speedMetrics = null,
+  currentTarget = null,
+  slot: explicitSlot = null,
+  task: rawTask = null,
+  role = null,
+  tier: rawTier = null,
+  activeCounts = null,
+  now = Date.now(),
+  trigger = 'turn_boundary',
+  resetAt = null,
+  minResetWaitMinutes = 60,
+  pinned = false,
+} = {}) {
+  const policy = normalizePolicy(rawPolicy);
+  const task = rawTask && TASKS.includes(rawTask) ? rawTask : inferTaskFromRole(role);
+  const tier = rawTier ?? policy.defaultTier ?? null;
+  const curTarget = isObject(currentTarget) ? currentTarget : {};
+  const currentInstanceId =
+    typeof curTarget.providerInstanceId === 'string' && curTarget.providerInstanceId.trim()
+      ? curTarget.providerInstanceId.trim()
+      : null;
+  const currentModel =
+    typeof curTarget.model === 'string' && curTarget.model.trim()
+      ? curTarget.model.trim()
+      : null;
+  const parsedNow = toTimestampMs(now);
+  const nowMs = parsedNow !== null && Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const minWaitMins =
+    typeof minResetWaitMinutes === 'number' && Number.isFinite(minResetWaitMinutes) && minResetWaitMinutes >= 0
+      ? minResetWaitMinutes
+      : 60;
+
+  const unchanged = (reason, extra = {}) => ({
+    changed: false,
+    target: currentTarget ?? null,
+    originalTarget: currentTarget ?? null,
+    slot: extra.slot ?? null,
+    task,
+    reason,
+    selectedCandidateId: extra.selectedCandidateId ?? null,
+    originalCandidateId: extra.originalCandidateId ?? null,
+    trigger,
+    resetWaitMinutes: extra.resetWaitMinutes ?? null,
+    decision: extra.decision ?? null,
+  });
+
+  if (pinned === true) {
+    return unchanged('pinned');
+  }
+  if (!currentInstanceId) {
+    return unchanged('missing_current_target');
+  }
+  if (trigger !== 'usage_limit' && trigger !== 'turn_boundary') {
+    return unchanged('unsupported_trigger');
+  }
+
+  const slot = findFailoverSlot(policy, {
+    explicitSlot,
+    task,
+    currentInstanceId,
+    currentModel,
+  });
+  if (!slot) {
+    return unchanged('unmanaged');
+  }
+
+  let resetWaitMinutes = null;
+  if (trigger === 'usage_limit') {
+    const resetAtMs = toTimestampMs(resetAt);
+    if (resetAtMs === null || Number.isNaN(resetAtMs)) {
+      return unchanged('reset_unknown', { slot, resetWaitMinutes: null });
+    }
+    resetWaitMinutes = (resetAtMs - nowMs) / 60000;
+    if (resetWaitMinutes <= 0 || resetWaitMinutes < minWaitMins) {
+      return unchanged('short_reset_wait', { slot, resetWaitMinutes });
+    }
+  }
+
+  const slotDef = policy.slots[slot];
+  const decision = decideDispatch({
+    snapshot,
+    policy,
+    scoresSummary,
+    speedMetrics,
+    request: {
+      slot,
+      task,
+      tier,
+      activeCounts,
+    },
+    now: nowMs,
+  });
+
+  const rawCandById = new Map(slotDef.candidates.map((c) => [c.id, c]));
+  const rawCurrentCand = slotDef.candidates.find(
+    (c) =>
+      isCandidateEnabled(policy, c) &&
+      c.instanceId === currentInstanceId &&
+      (!currentModel || c.model === currentModel),
+  );
+  const decisionCurrentCand = decision.candidates.find(
+    (c) =>
+      c.instanceId === currentInstanceId &&
+      (!currentModel || c.model === currentModel),
+  ) ?? null;
+  const originalCandidateId = decisionCurrentCand?.candidateId ?? rawCurrentCand?.id ?? null;
+
+  if (trigger === 'turn_boundary') {
+    const useDecisionEval = decisionCurrentCand && decisionCurrentCand.compliant;
+    const resolved = useDecisionEval
+      ? {
+          instance: snapshot?.instances?.[currentInstanceId] ?? null,
+          instancePolicy: policy.instances[currentInstanceId] ?? {},
+          evalResult: decisionCurrentCand,
+        }
+      : resolveCurrentEval({
+          snapshot,
+          policy,
+          slotDef,
+          currentInstanceId,
+          currentModel,
+          task,
+          tier,
+          nowMs,
+        });
+
+    const { instance, instancePolicy, evalResult } = resolved;
+    const unmeteredAllowed =
+      instance?.status === 'not_applicable' && instancePolicy.allowUnmetered === true;
+    const noWindowsReported =
+      !unmeteredAllowed &&
+      (!evalResult.applicableWindows || evalResult.applicableWindows.length === 0) &&
+      !evalResult.budgetView;
+
+    if (
+      evalResult.quotaState === 'unknown' ||
+      evalResult.quotaState === 'disabled' ||
+      evalResult.freshness === 'stale' ||
+      evalResult.freshness === 'future' ||
+      noWindowsReported
+    ) {
+      return unchanged('snapshot_unknown', {
+        slot,
+        originalCandidateId,
+        decision,
+      });
+    }
+
+    if (evalResult.quotaState !== 'low' && evalResult.quotaState !== 'exhausted') {
+      return unchanged('current_not_blocked', {
+        slot,
+        originalCandidateId,
+        selectedCandidateId: originalCandidateId,
+        decision,
+      });
+    }
+
+    const resetMsList = (evalResult.blockers ?? [])
+      .map((b) => toTimestampMs(b.resetsAt))
+      .filter((ms) => ms !== null && !Number.isNaN(ms));
+    if (resetMsList.length === 0) {
+      return unchanged('reset_unknown', {
+        slot,
+        originalCandidateId,
+        resetWaitMinutes: null,
+        decision,
+      });
+    }
+    const maxResetMs = Math.max(...resetMsList);
+    resetWaitMinutes = (maxResetMs - nowMs) / 60000;
+    if (resetWaitMinutes <= 0 || resetWaitMinutes < minWaitMins) {
+      return unchanged('short_reset_wait', {
+        slot,
+        originalCandidateId,
+        resetWaitMinutes,
+        decision,
+      });
+    }
+  }
+
+  const currentPriority = decisionCurrentCand?.priority ?? rawCurrentCand?.priority ?? null;
+  const isSubstituteAllowed = (c) => {
+    if (c.instanceId === currentInstanceId) return false;
+    if (policy.scoring.mode !== 'advisory' && c.qualityTier === 'below_threshold') return false;
+    if (slotDef.balanceMode === 'pace-first' && currentPriority != null && c.priority > currentPriority) {
+      return false;
+    }
+    const rawCand = rawCandById.get(c.candidateId) ?? c;
+    return matchesTierConstraints(policy, slotDef, rawCand, tier);
+  };
+
+  const byId = new Map(decision.candidates.map((c) => [c.candidateId, c]));
+  const rankedEligible = decision.rankedEligibleIds
+    .map((id) => byId.get(id))
+    .filter(Boolean);
+
+  const eligiblePeers = rankedEligible.filter(
+    (c) => c.quotaState !== 'unknown' && isSubstituteAllowed(c),
+  );
+
+  if (eligiblePeers.length === 0) {
+    const potentialSubstitutes = decision.candidates.filter(
+      (c) => c.compliant && isSubstituteAllowed(c),
+    );
+    const anyUnknownSubstitute =
+      potentialSubstitutes.length > 0 && potentialSubstitutes.some((c) => c.quotaState === 'unknown');
+    return unchanged(anyUnknownSubstitute ? 'snapshot_unknown' : 'no_eligible_peer', {
+      slot,
+      originalCandidateId,
+      resetWaitMinutes,
+      decision,
+    });
+  }
+
+  const healthyPeers = eligiblePeers.filter((c) => c.quotaState !== 'conserve');
+  const winner = healthyPeers[0] ?? eligiblePeers[0];
+
+  const originalDriver =
+    decisionCurrentCand?.driver ??
+    policy.instances[currentInstanceId]?.driver ??
+    snapshot?.instances?.[currentInstanceId]?.driver ??
+    null;
+  const nextTarget = buildTargetForCandidate(winner, curTarget, originalDriver);
+  const fromLabel = originalCandidateId ?? `${currentInstanceId}/${currentModel ?? '*'}`;
+
+  return {
+    changed: true,
+    target: nextTarget,
+    originalTarget: currentTarget ?? null,
+    slot,
+    task,
+    reason: `failover(${trigger}):${fromLabel}->${winner.candidateId}`,
+    selectedCandidateId: winner.candidateId,
+    originalCandidateId,
+    trigger,
+    resetWaitMinutes,
     decision,
   };
 }

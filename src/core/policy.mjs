@@ -179,6 +179,16 @@ export function normalizePolicy(rawPolicy) {
       if (inst.tiers != null && (!Array.isArray(inst.tiers) || !inst.tiers.every((t) => tiers.includes(t)))) {
         throw new Error(`Policy error: instances.${id}.tiers contains unknown tier`);
       }
+      if (inst.modelTiers != null) {
+        if (!isObject(inst.modelTiers) || Object.keys(inst.modelTiers).length === 0) {
+          throw new Error(`Policy error: instances.${id}.modelTiers must be a non-empty object`);
+        }
+        for (const [modelKey, modelTier] of Object.entries(inst.modelTiers)) {
+          if (typeof modelTier !== 'string' || !tiers.includes(modelTier)) {
+            throw new Error(`Policy error: instances.${id}.modelTiers.${modelKey} contains unknown tier`);
+          }
+        }
+      }
       if (inst.shortWindowMaxUsedPercent != null && !isPercent(inst.shortWindowMaxUsedPercent)) {
         throw new Error(`Policy error: instances.${id}.shortWindowMaxUsedPercent must be 0..100`);
       }
@@ -206,6 +216,9 @@ export function normalizePolicy(rawPolicy) {
     const balanceMode = slotDef.balanceMode ?? 'quality-first';
     if (!['quality-first', 'pace-first'].includes(balanceMode)) {
       throw new Error(`Policy error: slots.${slotName}.balanceMode must be quality-first or pace-first`);
+    }
+    if (slotDef.maxTier != null && (typeof slotDef.maxTier !== 'string' || !tiers.includes(slotDef.maxTier))) {
+      throw new Error(`Policy error: slots.${slotName}.maxTier contains unknown tier`);
     }
     const seenIds = new Set();
     const candidates = slotDef.candidates.map((cand, index) => {
