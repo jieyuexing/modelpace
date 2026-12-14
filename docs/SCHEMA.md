@@ -15,7 +15,7 @@ Without `--config` (or `MODELPACE_CONFIG`) the built-in default policy is used: 
 | `defaultTier` | string \| null | Tier used when the request has none; must be listed in `tiers`. |
 | `taskToSlot` | object | Maps a task (`general`, `research`, `review`, `slice`, `long`) to a slot name. |
 | `instances` | object | Per T3 provider-instance policy, keyed by instance id (see below). |
-| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates; optional `slots.<name>.balanceMode` (`quality-first` default, or `pace-first` for peer-pool load balancing across equal-`priority` candidates) and `slots.<name>.maxTier` (highest tier ceiling allowed for slot candidates and `failoverTarget` slot inference, must exist in `tiers`). |
+| `slots` | object | **Required**, at least one. `slots.<name>.candidates` is an ordered array of candidates; optional `slots.<name>.balanceMode` (`quality-first` default, or `pace-first` for peer-pool load balancing across equal-`priority` candidates) and `slots.<name>.maxTier` (must exist in `tiers`; read only by `failoverTarget`, where it caps the substitute's model tier and drives slot inference; `plan` / `decideDispatch` do not enforce it, so keep out-of-ceiling candidates out of the slot or restrict them with `tiers`). |
 | `pacing` | object | Even Pace and freshness thresholds (see below). |
 | `scoring` | object | Acceptance-score settings (see below). |
 
