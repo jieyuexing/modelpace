@@ -1190,3 +1190,171 @@ test('failoverTarget & validatePolicy: fail-closed tier enforcement, exact minRe
   assert.equal(noResetRes.changed, false);
   assert.equal(noResetRes.reason, 'reset_unknown');
 });
+
+test('B-1 rebalanceTarget: never crosses modelTiers (T2 stays in T2, never jumps to T1 or T4) and legacy policies stay within same priority', () => {
+  const policy = makeFailoverPolicy();
+  policy.instances.antigravity_2 = {
+    driver: 'antigravity',
+    scoreProvider: 'antigravity-pro',
+    modelTiers: {
+      'gemini-4-neon': 'T1',
+      'gemini-4-hydrogen': 'T2',
+      '*': 'T3',
+    },
+    shortWindowMaxUsedPercent: 70,
+  };
+  policy.slots.review = {
+    balanceMode: 'pace-first',
+    candidates: [
+      { id: 'opencode-neon-review', instanceId: 'opencode', model: 'google-ai-plan/gemini-4-neon', tiers: ['T4'], effort: 'high', priority: 1 },
+      { id: 'pro-neon-review', instanceId: 'antigravity_2', model: 'gemini-4-neon', tiers: ['T1', 'T2', 'T3', 'T4'], pool: 'gemini', effort: 'high', maxShortUsedPercent: 70, priority: 2 },
+      { id: 'claude-opus-review', instanceId: 'claudeAgent', model: 'claude-opus-5-5', tiers: ['T1', 'T2', 'T3', 'T4'], effort: 'high', priority: 2 },
+      { id: 'claude-sonnet-review', instanceId: 'claudeAgent', model: 'claude-sonnet-5-5', tiers: ['T2', 'T3', 'T4'], effort: 'high', priority: 3 },
+      { id: 'pro-hydrogen-review', instanceId: 'antigravity_2', model: 'gemini-4-hydrogen', tiers: ['T2', 'T3', 'T4'], pool: 'gemini', effort: 'high', maxShortUsedPercent: 70, priority: 3 },
+    ],
+  };
+
+  // claudeAgent is in soft-conserve (81% used with 120h left); antigravity_2 is healthy.
+  const healthyProSnap = makeFailoverSnapshot({
+    antigravity_2: {
+      driver: 'antigravity',
+      status: 'ready',
+      checkedAt: freshAt,
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 20, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+      ],
+    },
+  });
+
+  // 1. Explicit T2 Sonnet in review switches to same-tier T2 Hydrogen, NOT higher-priority T1 Neon
+  const sameTierRes = rebalanceTarget({
+    snapshot: healthyProSnap,
+    policy,
+    requestedTarget: { providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(sameTierRes.changed, true);
+  assert.equal(sameTierRes.selectedCandidateId, 'pro-hydrogen-review');
+  assert.equal(sameTierRes.target.model, 'gemini-4-hydrogen');
+
+  // 2. Even if T2 Sonnet shared priority 2 with T1 Neon (misconfigured mixed pool) and had no T2 peer,
+  //    it must still stay on Sonnet rather than jumping to T1 Neon
+  const mixedPolicy = structuredClone(policy);
+  mixedPolicy.slots.review.candidates = mixedPolicy.slots.review.candidates.filter(
+    (c) => c.id !== 'pro-hydrogen-review',
+  );
+  mixedPolicy.slots.review.candidates.find((c) => c.id === 'claude-sonnet-review').priority = 2;
+  const noCrossTierRes = rebalanceTarget({
+    snapshot: healthyProSnap,
+    policy: mixedPolicy,
+    requestedTarget: { providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(noCrossTierRes.changed, false);
+  assert.equal(noCrossTierRes.reason, 'already_optimal');
+
+  // 3. Explicit T1 Opus in review switches to same-tier T1 Neon (allowed)
+  const t1Res = rebalanceTarget({
+    snapshot: healthyProSnap,
+    policy,
+    requestedTarget: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(t1Res.changed, true);
+  assert.equal(t1Res.selectedCandidateId, 'pro-neon-review');
+  assert.equal(t1Res.target.model, 'gemini-4-neon');
+
+  // 4. Explicit official T2 in worker with tier='T4' must NOT jump to priority-1 T4 opencode
+  const t2NoT4Res = rebalanceTarget({
+    snapshot: makeFailoverSnapshot({
+      antigravity: {
+        windows: [
+          { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+          { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 100, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+        ],
+      },
+      codex: {
+        windows: [
+          { id: 'five_hour', kind: 'session', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+          { id: 'seven_day', kind: 'weekly', usedPercent: 100, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+        ],
+      },
+    }),
+    policy,
+    requestedTarget: { providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
+    role: 'implementation',
+    tier: 'T4',
+    now: NOW,
+  });
+  assert.equal(t2NoT4Res.changed, false);
+  assert.equal(t2NoT4Res.reason, 'already_optimal');
+
+  // 5. Omitted providerInstanceId with model='claude-sonnet-5-5' when Sonnet is exhausted:
+  //    falls back to T2 Hydrogen; when no T2 peer exists, returns no_eligible_peer (never jumps to T1 Neon)
+  const sonnetExhaustedSnap = makeFailoverSnapshot({
+    claudeAgent: {
+      windows: [
+        { id: 'five_hour', kind: 'session', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'seven_day', kind: 'weekly', usedPercent: 100, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+      ],
+    },
+    antigravity_2: {
+      driver: 'antigravity',
+      status: 'ready',
+      checkedAt: freshAt,
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 20, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+      ],
+    },
+  });
+  const modelOnlySameTier = rebalanceTarget({
+    snapshot: sonnetExhaustedSnap,
+    policy,
+    requestedTarget: { model: 'claude-sonnet-5-5' },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(modelOnlySameTier.changed, true);
+  assert.equal(modelOnlySameTier.selectedCandidateId, 'pro-hydrogen-review');
+
+  const modelOnlyNoT2Peer = rebalanceTarget({
+    snapshot: sonnetExhaustedSnap,
+    policy: mixedPolicy,
+    requestedTarget: { model: 'claude-sonnet-5-5' },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(modelOnlyNoT2Peer.changed, false);
+  assert.equal(modelOnlyNoT2Peer.reason, 'no_eligible_peer');
+
+  // 6. Legacy policy without modelTiers: priority-2 candidate must NOT jump upward to priority-1
+  const legacyPolicy = makeBalancedPolicy();
+  const legacySnap = makeSnapshot({
+    antigravity_2: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 80, resetsAt: hoursLater(96), windowDurationMins: 10080 },
+      ],
+    },
+    antigravity: {
+      windows: [
+        { id: 'gemini-5h', kind: 'session', pool: 'gemini', usedPercent: 10, resetsAt: hoursLater(4.5), windowDurationMins: 300 },
+        { id: 'gemini-weekly', kind: 'weekly', pool: 'gemini', usedPercent: 15, resetsAt: hoursLater(96), windowDurationMins: 10080 },
+      ],
+    },
+  });
+  const legacyNoUpgrade = rebalanceTarget({
+    snapshot: legacySnap,
+    policy: legacyPolicy,
+    requestedTarget: { providerInstanceId: 'antigravity_2', model: 'gemini-4-hydrogen' },
+    role: 'review',
+    now: NOW,
+  });
+  assert.equal(legacyNoUpgrade.changed, false);
+  assert.equal(legacyNoUpgrade.reason, 'already_optimal');
+});

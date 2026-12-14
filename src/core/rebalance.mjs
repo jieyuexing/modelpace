@@ -223,8 +223,9 @@ function resolveCurrentEval({ snapshot, policy, slotDef, currentInstanceId, curr
 /**
  * B-1 均衡选号器：
  * 1) 省略 providerInstanceId 时，在匹配槽位（或同模型多实例池）里按实时额度与并发数自动挑最宽裕候选；
+ *    指定 model 但同模型全受阻时，pace-first 仅在同能力梯队（modelTiers）或同 priority 平权池内寻找替补；
  * 2) 显式指定 providerInstanceId 时，若该槽位启用了 pace-first 且原目标已触红（low/exhausted）
- *    或处于偏紧/已有并发且同能力平权池内有明显更宽裕候选，则自动切号并保留兼容 options；
+ *    或处于偏紧/已有并发且同能力梯队平权池内有明显更宽裕候选，则自动切号并保留兼容 options（不跨 modelTiers 升/降档）；
  * 3) 快照缺失/过期、未登记目标、quality-first 槽位或 pinned=true 时一律 fail-open 原样放行。
  */
 export function rebalanceTarget({
@@ -316,16 +317,28 @@ export function rebalanceTarget({
       if (sameModelEligible.length > 0) {
         winner = sameModelEligible[0];
       } else if (slotDef.balanceMode === 'pace-first') {
-        const modelPriorities = decision.candidates
-          .filter((c) => c.compliant && c.model === requestedModel)
-          .map((c) => c.priority);
+        const modelCandidates = decision.candidates.filter(
+          (c) => c.compliant && c.model === requestedModel,
+        );
+        const modelPriorities = modelCandidates.map((c) => c.priority);
         const maxAllowedPriority = modelPriorities.length > 0 ? Math.min(...modelPriorities) : Infinity;
+        const reqModelTiers = new Set(
+          modelCandidates.map((c) => getModelTier(policy, c.instanceId, c.model)).filter(Boolean),
+        );
+        const allowedPriorities = new Set(modelPriorities);
         winner =
-          rankedEligible.find(
-            (c) =>
-              c.priority <= maxAllowedPriority &&
-              (policy.scoring.mode === 'advisory' || c.qualityTier !== 'below_threshold'),
-          ) ?? null;
+          rankedEligible.find((c) => {
+            if (reqModelTiers.size > 0) {
+              const candModelTier = getModelTier(policy, c.instanceId, c.model);
+              if (!candModelTier || !reqModelTiers.has(candModelTier)) return false;
+              if (c.priority > maxAllowedPriority) return false;
+            } else if (allowedPriorities.size > 0) {
+              if (!allowedPriorities.has(c.priority)) return false;
+            } else if (c.priority > maxAllowedPriority) {
+              return false;
+            }
+            return policy.scoring.mode === 'advisory' || c.qualityTier !== 'below_threshold';
+          }) ?? null;
       }
     } else {
       winner = rankedEligible[0];
@@ -372,8 +385,15 @@ export function rebalanceTarget({
     });
   }
 
+  const reqModelTier = getModelTier(policy, reqCand.instanceId, reqCand.model);
   const peerCandidates = rankedEligible.filter((c) => {
-    if (c.priority > reqCand.priority) return false;
+    if (reqModelTier !== null) {
+      const candModelTier = getModelTier(policy, c.instanceId, c.model);
+      if (candModelTier !== reqModelTier) return false;
+      if (c.priority > reqCand.priority) return false;
+    } else if (c.priority !== reqCand.priority) {
+      return false;
+    }
     if (policy.scoring.mode !== 'advisory' && c.qualityTier === 'below_threshold') return false;
     if (policy.scoring.mode !== 'advisory' && reqCand.crossTaskQualified && !c.crossTaskQualified) {
       return false;
