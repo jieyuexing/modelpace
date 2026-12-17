@@ -91,6 +91,14 @@ export function startMockT3Server({
     let recv = Buffer.alloc(0);
     let sawPong = false;
 
+    function sendExit(requestId, exit) {
+      setTimeout(() => {
+        // 超时的客户端可能在模拟响应送达前已关闭连接。
+        if (!socket.writable) return;
+        socket.write(encodeWsTextFrame(JSON.stringify({ _tag: 'Exit', requestId, exit })));
+      }, 10);
+    }
+
     socket.on('data', (chunk) => {
       recv = Buffer.concat([recv, chunk]);
       const { frames, rest } = decodeWsFrames(recv);
@@ -117,17 +125,7 @@ export function startMockT3Server({
             exit = { _tag: 'Failure', cause: { message: error?.message ?? String(error) } };
           }
           socket.write(encodeWsTextFrame(JSON.stringify({ _tag: 'Ping' })));
-          setTimeout(() => {
-            socket.write(
-              encodeWsTextFrame(
-                JSON.stringify({
-                  _tag: 'Exit',
-                  requestId: msg.id,
-                  exit,
-                }),
-              ),
-            );
-          }, 10);
+          sendExit(msg.id, exit);
         } else if (msg._tag === 'Request' && msg.tag === 'server.refreshProviders') {
           requests.push({ tag: msg.tag, payload: msg.payload });
           let exit;
@@ -137,17 +135,7 @@ export function startMockT3Server({
           } catch (error) {
             exit = { _tag: 'Failure', cause: { message: error?.message ?? String(error) } };
           }
-          setTimeout(() => {
-            socket.write(
-              encodeWsTextFrame(
-                JSON.stringify({
-                  _tag: 'Exit',
-                  requestId: msg.id,
-                  exit,
-                }),
-              ),
-            );
-          }, 10);
+          sendExit(msg.id, exit);
         } else if (msg._tag === 'Request' && msg.tag === 'stream.test') {
           socket.write(
             encodeWsTextFrame(

@@ -276,16 +276,14 @@ test('checkSkillCopies rejects unsafe or incomplete copies as unknown without ig
     fs.writeFileSync(regularFileRoot, baseSkill);
     copies.set('regular-file-root', regularFileRoot);
 
-    // 7. Special file (FIFO) if mkfifo is available on this platform
-    const fifoDir = path.join(root, 'fifo-dir');
-    writeFiles(fifoDir, { 'SKILL.md': baseSkill });
-    let hasFifo = false;
-    try {
-      execFileSync('mkfifo', [path.join(fifoDir, 'pipe')]);
-      hasFifo = true;
+    // Windows 上 Git Bash 的 mkfifo 可能生成普通文件。仅用原生 FIFO 验证特殊文件。
+    if (process.platform !== 'win32') {
+      const fifoDir = path.join(root, 'fifo-dir');
+      writeFiles(fifoDir, { 'SKILL.md': baseSkill });
+      const pipe = path.join(fifoDir, 'pipe');
+      execFileSync('mkfifo', [pipe]);
+      assert.ok(fs.lstatSync(pipe).isFIFO());
       copies.set('special-fifo', fifoDir);
-    } catch {
-      // mkfifo unavailable on this platform
     }
 
     // 8. Safe lookalike filenames should NOT be falsely rejected
@@ -317,7 +315,7 @@ test('checkSkillCopies rejects unsafe or incomplete copies as unknown without ig
         );
       }
     }
-    if (hasFifo) {
+    if (process.platform !== 'win32') {
       assert.deepEqual(byId.get('special-fifo'), {
         instanceId: 'special-fifo',
         status: 'unknown',
