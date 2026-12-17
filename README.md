@@ -105,6 +105,19 @@ node ./bin/modelpace.mjs validate --config dispatch.config.json
 
 `examples/multi-account.config.json` (with `examples/multi-account.snapshot.json`) shows a setup with two Antigravity subscriptions, a Codex and a Claude instance. Every field is documented in [docs/SCHEMA.md](./docs/SCHEMA.md).
 
+### Compare local Skill copies before dispatch
+
+Two instances may list the same Skill name but use different scripts. In a checkout, compare the bundled Skill with copies at the paths you specify. This offline example also works if the copies are missing.
+
+<!-- docs-test expect: "skillChecks" -->
+```bash
+node ./bin/modelpace.mjs plan --snapshot examples/sample-snapshot.json --now 2026-11-23T07:05:00Z --task slice \
+  --skill-ref skills/modelpace --skill-copy codex=.agents/skills/modelpace \
+  --skill-copy claudeAgent=.claude/skills/modelpace --format json
+```
+
+Check `skillChecks` for the instance you intend to use. A missing copy is `unknown`. A `match` confirms file contents only. Verify the path the provider actually selected and any invocation restrictions separately. This optional CLI check leaves the recommendation unchanged. Use only trusted Skill directories. See [scope and limits](docs/SCHEMA.md#skill-copy-checks).
+
 ### Recording outcomes
 
 `plan` only recommends; the agent that calls `delegate_task` does the dispatching. After you have verified a result, record it so later plans can prefer models that actually pass:

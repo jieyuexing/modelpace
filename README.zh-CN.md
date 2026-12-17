@@ -83,6 +83,19 @@ node ./bin/modelpace.mjs validate --config dispatch.config.json
 
 `examples/multi-account.config.json`（配 `examples/multi-account.snapshot.json`）演示了双 Antigravity 订阅加 Codex、Claude 的组合。全部字段见 [docs/SCHEMA.md](./docs/SCHEMA.md)（英文）。
 
+### 派发前对照本地 Skill 副本
+
+名称相同的 Skill 可能带着不同的脚本。在仓库根运行下面的离线示例，用随仓提供的 Skill 对照指定目录，即使副本不存在也能运行。
+
+<!-- docs-test expect: "skillChecks" -->
+```bash
+node ./bin/modelpace.mjs plan --snapshot examples/sample-snapshot.json --now 2026-11-23T07:05:00Z --task slice \
+  --skill-ref skills/modelpace --skill-copy codex=.agents/skills/modelpace \
+  --skill-copy claudeAgent=.claude/skills/modelpace --format json
+```
+
+在 `skillChecks` 中查看目标实例。副本缺失会显示 `unknown`，`match` 只说明文件一致。还需确认提供方实际选中的路径和调用权限。这项检查仅在命令行显式开启，保留原派发建议。只传入可信的 Skill 目录。详见[检查范围与限制](docs/SCHEMA.md#skill-copy-checks)。
+
 ### 记录验收结果
 
 `plan` 只给建议，真正派发的是调用 `delegate_task` 的 Agent。独立验证结果之后再记录，之后的 `plan` 才会偏向真正通过的模型：

@@ -202,6 +202,22 @@ On write, `record` and `dispatch_record` warn (and still write) when `provider` 
 | `pool` | Model-family pool (`gemini`, `carbon`, `argon`, ...) or `null`. |
 | `modelIds`, `providerIds` | Optional restriction of the window to models/providers, or `null`. |
 
+## Skill copy checks
+
+For CLI `plan` only, pass one `--skill-ref DIR` and at least one `--skill-copy INSTANCE=DIR`. Use each candidate instance ID at most once. Paths resolve from the current working directory. Supply trusted directories containing `SKILL.md`, with no secrets. The CLI does not discover paths, run bundled scripts or contact a provider to check permissions.
+
+With these flags, JSON output adds `skillChecks`, one entry per distinct candidate instance, including blocked instances. Without them the field is absent. The checks leave ranking, `action`, `delegateReady` and `recommended.target` unchanged.
+
+| Field | Meaning |
+| --- | --- |
+| `instanceId` | Instance ID from the current plan. |
+| `status` | `match` for identical relative paths (including empty directories) and file bytes, `different` for a difference, `unknown` for an omitted, missing, unreadable or unsupported copy. An invalid reference fails the command. |
+| `invocation` | `manual-only` flags an explicit top-level `disable-model-invocation: true` in the copy's front matter. Otherwise `unknown`. This is a limited check of a declaration, not a YAML parser or a permission probe. |
+
+Each directory tree must have a nonblank root `SKILL.md`, at most 256 entries and at most 8 path components below the root. Files are limited to 1 MiB each and 4 MiB combined. The check rejects symlink roots, symlinks inside the tree, hard-linked files, special files, hidden entries and common credential filenames. Name checks cannot identify every secret. Only use trusted directories that are stable during the check.
+
+If the selected instance changes, look up its own entry. A different line ending or auxiliary file can change the result. External dependencies, file modes, runtime overrides and whether the provider loaded the copy remain unverified. The report omits paths, file contents and hashes.
+
 ## Speed output (`modelpace speed --format json`)
 
 `modelpace speed --format json` (and MCP `dispatch_speed`) returns `{ days, ranking, metrics, sources, warnings }`. Each entry in `ranking[]` aggregates one `provider × model` pair (plus optional `tier`) over the requested day window:

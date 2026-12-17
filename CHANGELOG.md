@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `plan --skill-ref DIR --skill-copy INSTANCE=DIR` compares local Skill copies and flags manual-only declarations without changing which candidate is recommended.
 - `speed --format png --out FILE`: the dashboard's Share Image (1200px @2x) without a browser tab, drawn by headless Chrome or Chromium (`MODELPACE_CHROME` overrides the path) and read back from the page.
 - `speed --source t3`: reads the usage of the local T3 Code (all channels it reads, such as Antigravity and Pi) through a short `diagnostics:read` session, for any window via `--since`/`--until`; `--hide` drops rows by `provider/model` substring.
 - Share Image names follow the T3 usage page: effort suffix in parentheses, `-build` dropped, `V4` style tokens, gateway alias for `deepseek-flash`, and the Cursor, Pi and Muse Code client labels.

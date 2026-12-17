@@ -45,6 +45,7 @@ for (const [file, minBlocks] of [['AGENTS.md', 4], ['README.md', 3], ['README.zh
 
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'modelpace-docs-')));
     fs.cpSync(path.join(ROOT, 'examples'), path.join(dir, 'examples'), { recursive: true });
+    fs.cpSync(path.join(ROOT, 'skills', 'modelpace'), path.join(dir, 'skills', 'modelpace'), { recursive: true });
     const env = { HOME: dir, XDG_DATA_HOME: path.join(dir, 'xdg') };
     try {
       for (const block of blocks) {

@@ -52,6 +52,8 @@ Plan options:
   --now ISO             Evaluate at this instant instead of the current time (replays a saved snapshot)
   --format text|json    Output format (default: text)
   --lang en|zh          Output language (default: en)
+  --skill-ref DIR       Reference skill directory for read-only copy comparison (requires --skill-copy)
+  --skill-copy ID=DIR   Repeatable instanceId=dir copy to compare against --skill-ref
 
 Speed options:
   --days N              Window in days (default: 30; today counts as the last day)
@@ -123,7 +125,7 @@ function readJsonFile(filePath, hint) {
   return parseJson(raw, filePath);
 }
 
-function parseFlags(args, valueFlags, booleanFlags = []) {
+function parseFlags(args, valueFlags, booleanFlags = [], repeatableFlags = []) {
   const opts = {};
   const positional = [];
   for (let i = 0; i < args.length; i++) {
@@ -132,12 +134,17 @@ function parseFlags(args, valueFlags, booleanFlags = []) {
       opts[arg.slice(2)] = true;
       continue;
     }
-    if (valueFlags.includes(arg)) {
+    if (valueFlags.includes(arg) || repeatableFlags.includes(arg)) {
       const val = args[i + 1];
       if (val === undefined || (val.startsWith('--') && val !== '-')) {
         throw new Error(`Missing value for ${arg}`);
       }
-      opts[arg.slice(2)] = val;
+      const key = arg.slice(2);
+      if (repeatableFlags.includes(arg)) {
+        (opts[key] ??= []).push(val);
+      } else {
+        opts[key] = val;
+      }
       i++;
       continue;
     }
@@ -147,6 +154,78 @@ function parseFlags(args, valueFlags, booleanFlags = []) {
     positional.push(arg);
   }
   return { opts, positional };
+}
+
+/** 解析并校验可选的 --skill-ref 与可重复的 --skill-copy INSTANCE=DIR 参数。 */
+function parseSkillCheckArgs(skillRefs = [], skillCopies = []) {
+  if (skillRefs.length === 0 && skillCopies.length === 0) return null;
+  if (skillRefs.length > 1) {
+    throw new Error('Duplicate --skill-ref option (expected at most one)');
+  }
+  if (skillRefs.length === 0) {
+    throw new Error('--skill-copy requires --skill-ref DIR');
+  }
+  if (skillCopies.length === 0) {
+    throw new Error('--skill-ref requires at least one --skill-copy INSTANCE=DIR');
+  }
+  const reference = skillRefs[0];
+  if (typeof reference !== 'string' || reference.trim() === '') {
+    throw new Error('--skill-ref requires a non-empty directory');
+  }
+  const copies = new Map();
+  for (const entry of skillCopies) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw new Error('--skill-copy requires a non-empty INSTANCE=DIR');
+    }
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx === -1) {
+      throw new Error(`Invalid --skill-copy: expected INSTANCE=DIR`);
+    }
+    const instanceId = entry.slice(0, eqIdx);
+    const dir = entry.slice(eqIdx + 1);
+    if (!instanceId || instanceId.trim() === '' || instanceId !== instanceId.trim()) {
+      throw new Error(`Invalid --skill-copy: missing instance id before "="`);
+    }
+    if (!dir || dir.trim() === '') {
+      throw new Error(`Invalid --skill-copy: missing directory after "="`);
+    }
+    if (copies.has(instanceId)) {
+      throw new Error(`Duplicate --skill-copy for the same instance`);
+    }
+    copies.set(instanceId, dir);
+  }
+  return { reference, copies };
+}
+
+const SKILL_STATUS_LABELS = {
+  en: { match: 'files match', different: 'files differ', unknown: 'files unknown' },
+  zh: { match: '文件相同', different: '文件不同', unknown: '文件未知' },
+};
+
+const SKILL_INVOCATION_LABELS = {
+  en: { 'manual-only': 'declares manual-only', unknown: 'auto-invocation unverified' },
+  zh: { 'manual-only': '声明禁用模型自行调用', unknown: '自动调用未核实' },
+};
+
+/** 格式化只读 Skill 副本对照结果（仅展示实例状态，不输出路径或文件正文）。 */
+function formatSkillChecksText(skillChecks, recommendedInstanceId, { lang = 'en' } = {}) {
+  const zh = lang === 'zh';
+  const statusLabels = SKILL_STATUS_LABELS[lang] ?? SKILL_STATUS_LABELS.en;
+  const invocationLabels = SKILL_INVOCATION_LABELS[lang] ?? SKILL_INVOCATION_LABELS.en;
+  const lines = [
+    zh
+      ? 'Skill 副本对照（仅比对文件，未证实运行时加载或权限）：'
+      : 'Skill copy check (files compared only; runtime loading and permissions not verified):',
+  ];
+  for (const item of skillChecks) {
+    const statusText = statusLabels[item.status] ?? statusLabels.unknown;
+    const invocationText = invocationLabels[item.invocation] ?? invocationLabels.unknown;
+    const isRecommended = Boolean(recommendedInstanceId && item.instanceId === recommendedInstanceId);
+    const prefix = isRecommended ? (zh ? '* [推荐] ' : '* [RECOMMENDED] ') : '- ';
+    const sep = zh ? '，' : ', ';
+    lines.push(`${prefix}${item.instanceId}: ${statusText}${sep}${invocationText}`);
+  }
+  return lines.join('\n') + '\n';
 }
 
 function writeOutput(out, content, write) {
@@ -264,11 +343,15 @@ export async function runCli(
         '--scores', '--speed', '--format', '--lang', '--days', '--out', '--port', '--now',
       ],
       ['--t3-auto', '--speed-scan'],
+      cmd === 'plan' ? ['--skill-ref', '--skill-copy'] : [],
     );
     const format = opts.format ?? 'text';
     const lang = opts.lang ?? 'en';
     if (!['text', 'json'].includes(format)) throw new Error('--format must be text or json');
     if (!['en', 'zh'].includes(lang)) throw new Error('--lang must be en or zh');
+    const skillCheckSpec = cmd === 'plan'
+      ? parseSkillCheckArgs(opts['skill-ref'], opts['skill-copy'])
+      : null;
     const days = resolveDays(opts.days, '--days');
     const refreshTimeoutMs = resolveT3RefreshTimeoutMsFromSources({
       explicit: opts['t3-refresh-timeout'],
@@ -320,11 +403,33 @@ export async function runCli(
     if (cmd === 'plan') {
       if (!hasSource) throw new Error('plan needs a usage source: pass --t3-auto (local T3 Code), --t3-origin URL with --t3-token, or --snapshot FILE (replay a saved snapshot with --now)');
       const { decision } = await load();
+      let outputDecision = decision;
+      if (skillCheckSpec) {
+        const candidateInstanceIds = decision.candidates.map((c) => c.instanceId);
+        const candidateSet = new Set(candidateInstanceIds);
+        for (const instanceId of skillCheckSpec.copies.keys()) {
+          if (!candidateSet.has(instanceId)) {
+            throw new Error(
+              `Unknown instance in --skill-copy: expected one of ${[...candidateSet].join(', ') || '(none)'}`,
+            );
+          }
+        }
+        const { checkSkillCopies } = await import('../src/adapters/skill-check.mjs');
+        const skillChecks = checkSkillCopies({
+          reference: skillCheckSpec.reference,
+          copies: skillCheckSpec.copies,
+          instanceIds: candidateInstanceIds,
+        });
+        outputDecision = { ...decision, skillChecks };
+      }
       if (format === 'json') {
-        write(JSON.stringify(decision, null, 2) + '\n');
+        write(JSON.stringify(outputDecision, null, 2) + '\n');
       } else {
         if (builtin) write(BUILTIN_NOTE[lang]);
-        write(formatDecisionText(decision, { lang }));
+        write(formatDecisionText(outputDecision, { lang }));
+        if (outputDecision.skillChecks) {
+          write(formatSkillChecksText(outputDecision.skillChecks, outputDecision.recommended?.instanceId, { lang }));
+        }
       }
       return 0;
     }
