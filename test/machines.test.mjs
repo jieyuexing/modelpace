@@ -5,6 +5,8 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../bin/modelpace.mjs';
 import { handleJsonRpcMessage, handleToolCall } from '../bin/modelpace-mcp.mjs';
+import { gatherDispatchInputs } from '../src/context.mjs';
+import { starterPolicy } from '../src/core/policy.mjs';
 import { startMockT3Server } from './helpers/mock-t3-server.mjs';
 
 const NOW = Date.parse('2026-11-23T07:05:00Z');
@@ -179,4 +181,48 @@ test('an input reading for this environment is the fallback when live telemetry 
   assert.equal(res.roomiest.environmentId, 'desktop');
   assert.deepEqual(res.others.map((entry) => entry.environmentId), ['desktop', 'older']);
   assert.equal(res.others[1].busy, null);
+});
+
+test('live data without load percentages also falls back to the input reading', async (t) => {
+  const server = await startMockT3Server({
+    serverConfigPayload: SERVER_CONFIG,
+    getHostResources: () => ({ sampledAt: NOW, cpuCount: 8, cpuUtilization: null, availableMemoryBytes: null, totalMemoryBytes: null }),
+  });
+  t.after(() => server.close());
+  const { local } = (await mcp({ t3Origin: server.origin, machines: [machine('laptop', { cpuUsedPercent: 95 })] })).machines;
+  assert.equal(local.busy, true);
+  assert.equal(local.cpuUsedPercent, 95);
+});
+
+test('a wrapped T3 config identifies the local machine, and labels stay on one trimmed line', async () => {
+  const snapshot = {
+    _tag: 'Success',
+    value: { ...SERVER_CONFIG, environment: { environmentId: 'laptop', label: '\nmy\r\n laptop\u0007' } },
+  };
+  const { machines } = await mcp({
+    snapshot,
+    machines: [machine('laptop', { cpuUsedPercent: 95 }), { ...machine('desktop'), label: ' big\u2028desktop\n' }],
+  });
+  assert.deepEqual(machines.others.map((entry) => entry.environmentId), ['desktop']);
+  assert.match(machines.hint, /^my laptop is busy.* on big desktop \(/);
+  await assert.rejects(mcp({ snapshot, machines: [{ ...machine('desktop'), label: '\u0007' }] }), /machines\[0\]\.label/);
+});
+
+test('the T3 connection closes before local speed logs are scanned', async (t) => {
+  const server = await startMockT3Server({ serverConfigPayload: SERVER_CONFIG, getHostResources: () => HOST_RESOURCES });
+  t.after(() => server.close());
+  const originalClose = WebSocket.prototype.close;
+  let closed = false;
+  WebSocket.prototype.close = function close(...args) {
+    if (this.url.startsWith(server.origin.replace(/^http/, 'ws'))) closed = true;
+    return originalClose.apply(this, args);
+  };
+  t.after(() => { WebSocket.prototype.close = originalClose; });
+  let closedAtScan = null;
+  await gatherDispatchInputs({
+    policy: starterPolicy(), origin: server.origin, bearer: 'secret-token', inspectMachines: true, speedScan: true,
+    scoresPath: ENV.MODELPACE_SCORES, now: () => NOW, env: ENV,
+    scan: { cache: false, get providers() { closedAtScan ??= closed; return []; } },
+  });
+  assert.equal(closedAtScan, true);
 });

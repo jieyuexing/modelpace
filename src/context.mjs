@@ -32,35 +32,35 @@ export async function gatherDispatchInputs({
 } = {}) {
   const readNow = typeof now === 'function' ? now : () => now;
   const linked = inspectMachines ? parseMachineReadings(machines) : [];
-  const gather = async (config, rpc) => {
-    const hostResources = inspectMachines && rpc ? readT3HostResources(rpc) : null;
-    let snapshot = rawSnapshot
-      ? normalizeSnapshot(rawSnapshot, { now: readNow() })
-      : config ? normalizeT3ConfigToSnapshot(config, readNow()) : null;
-    if (snapshot && budget) snapshot = overlayBudgetEntries(snapshot, budget);
-
-    const scoresSummary = collectDispatchScores({ scoresFile: scoresPath, env }, policy.scoring);
-    const speed = speedScan
-      ? await collectSpeed({ days, now: readNow(), scan, scoresFile: scoresPath, scoring: policy.scoring, env })
-      : null;
-    // 先固定额度评估时刻，避免机器读数超时使额度状态越过刷新边界。
-    const decisionNow = readNow();
-    return {
-      snapshot, scoresSummary, speed, speedMetrics: speedMetrics ?? speed?.metrics ?? null,
-      now: decisionNow,
-      machines: inspectMachines ? summarizeMachines((config ?? rawSnapshot)?.environment, await hostResources, linked) : null,
-    };
-  };
+  // 会话只覆盖 T3 读取；额度评估时刻在等机器读数前固定，避免等待使额度状态越过刷新边界。
+  const readLive = async (config, rpc) => ({ config, readAt: readNow(), hostResources: await readT3HostResources(rpc) });
+  let live = {};
   if (!rawSnapshot && auto) {
     const resolvedRefreshTimeoutMs = refreshTimeoutMs ?? resolveT3RefreshTimeoutMsFromSources({ env });
     const options = { env, origin, policy, now: readNow, refreshTimeoutMs: resolvedRefreshTimeoutMs };
-    return inspectMachines ? withT3AutoConfig(options, gather) : gather(await fetchT3AutoConfig(options));
-  }
-  if (!rawSnapshot && origin) {
+    live = inspectMachines ? await withT3AutoConfig(options, readLive) : { config: await fetchT3AutoConfig(options) };
+  } else if (!rawSnapshot && origin) {
     const options = { origin, bearer, tokenCommand };
-    return inspectMachines ? withT3ServerConfig(options, gather) : gather(await fetchT3ServerConfig(options));
+    live = inspectMachines ? await withT3ServerConfig(options, readLive) : { config: await fetchT3ServerConfig(options) };
   }
-  return gather();
+  const { config, readAt, hostResources } = live;
+  const evaluationTime = () => readAt ?? readNow();
+
+  let snapshot = rawSnapshot
+    ? normalizeSnapshot(rawSnapshot, { now: readNow() })
+    : config ? normalizeT3ConfigToSnapshot(config, evaluationTime()) : null;
+  if (snapshot && budget) snapshot = overlayBudgetEntries(snapshot, budget);
+
+  const scoresSummary = collectDispatchScores({ scoresFile: scoresPath, env }, policy.scoring);
+  const speed = speedScan
+    ? await collectSpeed({ days, now: readNow(), scan, scoresFile: scoresPath, scoring: policy.scoring, env })
+    : null;
+  const source = config ?? rawSnapshot?.value ?? rawSnapshot?.result ?? rawSnapshot;
+  return {
+    snapshot, scoresSummary, speed, speedMetrics: speedMetrics ?? speed?.metrics ?? null,
+    now: evaluationTime(),
+    machines: inspectMachines ? summarizeMachines(source?.environment, hostResources, linked) : null,
+  };
 }
 
 /** 汇集输入后做一次派发决策；没有快照来源时 decision 为 null，由调用方决定是否报错。 */

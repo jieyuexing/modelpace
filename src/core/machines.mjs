@@ -2,7 +2,8 @@ const PRESSURE_KINDS = ['memory', 'cpu', 'io', 'disk'];
 const PRESSURE_LEVELS = ['none', 'elevated', 'severe'];
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const isLabel = (value) => typeof value === 'string' && value.trim().length > 0;
+const inlineLabel = (value) => value.replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, ' ').trim();
+const isLabel = (value) => typeof value === 'string' && inlineLabel(value).length > 0;
 const isNonNegative = (value) => Number.isFinite(value) && value >= 0;
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 const isPercent = (value) => isNonNegative(value) && value <= 100;
@@ -34,9 +35,6 @@ export function parseMachineReadings(value = []) {
     requireField(isNonNegative(machine.memoryTotalGb), `${field}.memoryTotalGb`, 'a non-negative number');
     requireField(isNonNegative(machine.memoryAvailableGb) && machine.memoryAvailableGb <= machine.memoryTotalGb,
       `${field}.memoryAvailableGb`, 'a non-negative number at most memoryTotalGb');
-    if (machine.diskFreeGb !== undefined && machine.diskFreeGb !== null) {
-      requireField(isNonNegative(machine.diskFreeGb), `${field}.diskFreeGb`, 'a non-negative number or null');
-    }
     return {
       ...identity,
       reading: {
@@ -62,7 +60,7 @@ function normalizeHostResources(resources) {
   const cpuUsedPercent = isNonNegative(cpu) && cpu <= 1 ? cpu * 100 : null;
   const memoryAvailablePercent = memoryPercent(resources.availableMemoryBytes, resources.totalMemoryBytes);
   const sampledAt = isCount(resources.sampledAt) ? resources.sampledAt : null;
-  if ([cpuCount, cpuUsedPercent, memoryAvailablePercent, sampledAt].every((value) => value === null)) return null;
+  if (cpuUsedPercent === null && memoryAvailablePercent === null) return null;
   return { cpuCount, cpuUsedPercent, memoryAvailablePercent, sampledAt };
 }
 
@@ -92,10 +90,6 @@ function findRoomiest(others) {
     }
   }
   return roomiest;
-}
-
-function inlineLabel(label) {
-  return label.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ');
 }
 
 export function formatMachineHint({ local, others, roomiest }, { lang = 'en' } = {}) {
