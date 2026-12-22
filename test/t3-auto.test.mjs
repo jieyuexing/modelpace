@@ -159,9 +159,15 @@ test('auto discovery reads only the runtime record and never credential files', 
   }
 });
 
-test('CLI plan --t3-auto and MCP dispatch_plan with MODELPACE_AUTO=1 plan from the local T3 and revoke', async () => {
+test('CLI and MCP auto plans read host resources in the scoped quota session and revoke it', async () => {
   const sandbox = makeSandbox();
-  const server = await startMockT3Server({ expectedToken: TOKEN, serverConfigPayload: SERVER_CONFIG });
+  const server = await startMockT3Server({
+    expectedToken: TOKEN,
+    serverConfigPayload: { ...SERVER_CONFIG, environment: { environmentId: 'laptop', label: 'laptop' } },
+    getHostResources: () => ({
+      sampledAt: NOW, cpuCount: 8, cpuUtilization: 0.9, availableMemoryBytes: 8, totalMemoryBytes: 16,
+    }),
+  });
   try {
     sandbox.writeRuntime(server.origin);
     let out = '';
@@ -170,11 +176,17 @@ test('CLI plan --t3-auto and MCP dispatch_plan with MODELPACE_AUTO=1 plan from t
       0,
     );
     assert.ok(['run', 'wait', 'redeem', 'refresh', 'pause'].includes(JSON.parse(out).action));
+    assert.equal(JSON.parse(out).machines.local.busy, true);
     assert.deepEqual(sandbox.calls().map((call) => call[2]), ['issue', 'revoke']);
 
     const decision = await handleToolCall('dispatch_plan', { task: 'slice' }, { env: { ...sandbox.env, MODELPACE_AUTO: '1' }, now: () => NOW });
     assert.ok(decision.candidates.length > 0);
+    assert.equal(decision.machines.local.sampledAt, NOW);
     assert.deepEqual(sandbox.calls().map((call) => call[2]), ['issue', 'revoke', 'issue', 'revoke']);
+    assert.equal(server.connectionCount, 2);
+    assert.deepEqual(server.requests.map((r) => r.tag), [
+      'server.getConfig', 'server.getHostResources', 'server.getConfig', 'server.getHostResources',
+    ]);
 
     await assert.rejects(() => handleToolCall('dispatch_plan', {}, { env: { ...sandbox.env, MODELPACE_T3_BIN: '' }, now: () => NOW }), /No usage source/);
   } finally {
@@ -371,7 +383,7 @@ test('default --t3-auto and MCP MODELPACE_AUTO=1 without refresh timeout do not 
 
     assert.deepEqual(
       server.requests.map((r) => r.tag),
-      ['server.getConfig', 'server.getConfig'],
+      ['server.getConfig', 'server.getHostResources', 'server.getConfig', 'server.getHostResources'],
     );
   } finally {
     await server.close();
@@ -408,7 +420,7 @@ test('fresh quota with explicit refresh timeout makes zero server.refreshProvide
 
     assert.deepEqual(
       server.requests.map((r) => r.tag),
-      ['server.getConfig', 'server.getConfig'],
+      ['server.getConfig', 'server.getHostResources', 'server.getConfig', 'server.getHostResources'],
     );
   } finally {
     await server.close();

@@ -36,6 +36,7 @@ export const MCP_TOOLS = [
     description:
       'Call this BEFORE delegate_task to choose which provider instance and model should take a task. It gates candidates on live quota (Even Pace, reset credits), prefers models with passing acceptance records, and returns a recommendation only; it never starts anything. ' +
       'Read `action`: "run" -> pass `recommended.target` ({ providerInstanceId, model, options }) to delegate_task as is; "wait" -> retry at `waitUntil`; "redeem" -> ask the user to redeem the reset credit in `redeemCandidate`, then call again; "refresh" -> the usage snapshot is missing or stale, retry with a fresh source (t3Auto or t3Origin); "pause" -> every candidate is blocked, see `reasons`, retry at `nextCheckAt`. ' +
+      'Read `machines.hint` for optional advice on where to run heavy commands. ' +
       'Keep `recommended.executor` and add a `site` label to it when you later call dispatch_record. ' +
       'Needs a usage source: t3Auto (local T3 Code), t3Origin (with MODELPACE_TOKEN), or snapshotPath/snapshot; without one the call fails with an error that names these options.',
     inputSchema: {
@@ -52,11 +53,12 @@ export const MCP_TOOLS = [
         claudeModel: { type: 'string', description: 'Claude model family (for example sonnet, opus) when a Claude window is shared by family.' },
         configPath: CONFIG_PATH,
         scoresPath: SCORES_PATH,
-        t3Auto: { type: 'boolean', description: 'Read quota from the local T3 Code through a 2-minute orchestration:read session that is revoked afterwards (also enabled by MODELPACE_AUTO=1). By default it only reads server.getConfig once; set t3RefreshTimeoutSeconds > 0 (or MODELPACE_T3_REFRESH_TIMEOUT) to refresh stale or missing enabled instances.' },
+        t3Auto: { type: 'boolean', description: 'Read quota from the local T3 Code through a 2-minute orchestration:read session that is revoked afterwards (also enabled by MODELPACE_AUTO=1). By default it reads server.getConfig once and attempts one host resource read on the same connection; set t3RefreshTimeoutSeconds > 0 (or MODELPACE_T3_REFRESH_TIMEOUT) to refresh stale or missing enabled instances.' },
         t3RefreshTimeoutSeconds: { type: 'number', minimum: 0, description: 'Optional opt-in timeout in seconds for refreshing stale/missing quota on t3Auto (or MODELPACE_T3_REFRESH_TIMEOUT; default 0, off). When > 0, triggers server.refreshProviders — probing each stale provider and spawning the official CLI once per Antigravity account — and blocks up to this many seconds (stopping early when all refresh, or 10s after the latest target refreshes).' },
         t3Origin: { type: 'string', description: 'URL of a running T3 server (for example http://127.0.0.1:3773). The bearer token comes from MODELPACE_TOKEN or MODELPACE_TOKEN_CMD.' },
         snapshotPath: { type: 'string', description: 'Path to a saved usage snapshot JSON (see docs/SCHEMA.md); also MODELPACE_SNAPSHOT. Snapshots older than 15 minutes produce "refresh".' },
         snapshot: { type: 'object', description: 'The same as snapshotPath, passed inline: a UsageSnapshot v2 or a raw T3 server.getConfig response.' },
+        machines: { type: 'array', items: { type: 'object' }, description: 'Optional t3_environment_read results for machine load hints. Quota recommendations are independent of these readings.' },
         budgetPath: { type: 'string', description: 'Optional pay-as-you-go budget overlay JSON for API-billed instances.' },
         includeSpeed: { type: 'boolean', description: 'Measure real tok/s from local session logs and use it to break ties between equally qualified candidates. Scans log files, so it is slower.' },
         speedMetrics: { type: 'object', description: 'Explicit speed metrics keyed by model, for example { "gpt-5.3-codex": { "longRate": 120 } }; overrides includeSpeed.' },
@@ -145,6 +147,8 @@ export async function handleToolCall(name, args = {}, { env = process.env, now =
         waitMinutes: args.waitMinutes ?? 0,
       },
       rawSnapshot,
+      machines: args.machines,
+      inspectMachines: true,
       origin,
       bearer: env.MODELPACE_TOKEN,
       tokenCommand: env.MODELPACE_TOKEN_CMD,

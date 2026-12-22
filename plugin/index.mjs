@@ -27,7 +27,7 @@ async function readSettings(context) {
   };
 }
 
-async function plan(context, request = {}, { requireSource = true } = {}) {
+async function plan(context, { machines, ...request } = {}, { requireSource = true, inspectMachines = true } = {}) {
   const settings = await readSettings(context);
   const policy = settings.configPath ? normalizePolicy(readJson(settings.configPath)) : starterPolicy();
   const rawSnapshot = settings.snapshotPath ? readJson(settings.snapshotPath) : null;
@@ -35,6 +35,8 @@ async function plan(context, request = {}, { requireSource = true } = {}) {
     policy,
     request,
     rawSnapshot,
+    machines,
+    inspectMachines,
     auto: !rawSnapshot && settings.auto,
     scoresPath: settings.scoresPath,
     speedScan: true,
@@ -51,7 +53,7 @@ async function dashboardInput(context) {
   let result;
   let warning = null;
   try {
-    result = await plan(context, {}, { requireSource: false });
+    result = await plan(context, {}, { requireSource: false, inspectMachines: false });
   } catch (error) {
     warning = error.message;
     const settings = await readSettings(context);

@@ -1,8 +1,9 @@
-import { fetchT3AutoConfig } from './adapters/t3-auto.mjs';
+import { fetchT3AutoConfig, withT3AutoConfig } from './adapters/t3-auto.mjs';
 import { normalizeSnapshot, overlayBudgetEntries } from './adapters/json-snapshot.mjs';
 import { normalizeT3ConfigToSnapshot } from './adapters/t3-config.mjs';
-import { fetchT3ServerConfig } from './adapters/t3-rpc.mjs';
+import { fetchT3ServerConfig, readT3HostResources, withT3ServerConfig } from './adapters/t3-rpc.mjs';
 import { decideDispatch } from './core/decide.mjs';
+import { parseMachineReadings, summarizeMachines } from './core/machines.mjs';
 import { collectDispatchScores } from './core/scores.mjs';
 import { collectSpeed } from './speed/collect.mjs';
 
@@ -18,6 +19,8 @@ export async function gatherDispatchInputs({
   tokenCommand,
   auto = false,
   refreshTimeoutMs,
+  machines,
+  inspectMachines = false,
   budget = null,
   scoresPath,
   speedMetrics = null,
@@ -28,38 +31,41 @@ export async function gatherDispatchInputs({
   now = Date.now,
 } = {}) {
   const readNow = typeof now === 'function' ? now : () => now;
-  let snapshot = null;
-  if (rawSnapshot) {
-    snapshot = normalizeSnapshot(rawSnapshot, { now: readNow() });
-  } else if (auto) {
+  const linked = inspectMachines ? parseMachineReadings(machines) : [];
+  const gather = async (config, rpc) => {
+    const hostResources = inspectMachines && rpc ? readT3HostResources(rpc) : null;
+    let snapshot = rawSnapshot
+      ? normalizeSnapshot(rawSnapshot, { now: readNow() })
+      : config ? normalizeT3ConfigToSnapshot(config, readNow()) : null;
+    if (snapshot && budget) snapshot = overlayBudgetEntries(snapshot, budget);
+
+    const scoresSummary = collectDispatchScores({ scoresFile: scoresPath, env }, policy.scoring);
+    const speed = speedScan
+      ? await collectSpeed({ days, now: readNow(), scan, scoresFile: scoresPath, scoring: policy.scoring, env })
+      : null;
+    // 先固定额度评估时刻，避免机器读数超时使额度状态越过刷新边界。
+    const decisionNow = readNow();
+    return {
+      snapshot, scoresSummary, speed, speedMetrics: speedMetrics ?? speed?.metrics ?? null,
+      now: decisionNow,
+      machines: inspectMachines ? summarizeMachines((config ?? rawSnapshot)?.environment, await hostResources, linked) : null,
+    };
+  };
+  if (!rawSnapshot && auto) {
     const resolvedRefreshTimeoutMs = refreshTimeoutMs ?? resolveT3RefreshTimeoutMsFromSources({ env });
-    const config = await fetchT3AutoConfig({
-      env,
-      origin,
-      policy,
-      now: readNow,
-      refreshTimeoutMs: resolvedRefreshTimeoutMs,
-    });
-    snapshot = normalizeT3ConfigToSnapshot(config, readNow());
-  } else if (origin) {
-    snapshot = normalizeT3ConfigToSnapshot(await fetchT3ServerConfig({ origin, bearer, tokenCommand }), readNow());
+    const options = { env, origin, policy, now: readNow, refreshTimeoutMs: resolvedRefreshTimeoutMs };
+    return inspectMachines ? withT3AutoConfig(options, gather) : gather(await fetchT3AutoConfig(options));
   }
-  if (snapshot && budget) snapshot = overlayBudgetEntries(snapshot, budget);
-
-  const scoresSummary = collectDispatchScores({ scoresFile: scoresPath, env }, policy.scoring);
-
-  let speed = null;
-  if (speedScan) {
-    speed = await collectSpeed({ days, now: readNow(), scan, scoresFile: scoresPath, scoring: policy.scoring, env });
+  if (!rawSnapshot && origin) {
+    const options = { origin, bearer, tokenCommand };
+    return inspectMachines ? withT3ServerConfig(options, gather) : gather(await fetchT3ServerConfig(options));
   }
-  return { snapshot, scoresSummary, speed, speedMetrics: speedMetrics ?? speed?.metrics ?? null };
+  return gather();
 }
 
 /** 汇集输入后做一次派发决策；没有快照来源时 decision 为 null，由调用方决定是否报错。 */
-export async function planDispatch({ policy, request = {}, now = Date.now, ...inputArgs } = {}) {
-  const readNow = typeof now === 'function' ? now : () => now;
-  const inputs = await gatherDispatchInputs({ policy, now: readNow, ...inputArgs });
-  const decisionNow = readNow();
+export async function planDispatch({ policy, request = {}, now = Date.now, inspectMachines = false, ...inputArgs } = {}) {
+  const { machines, ...inputs } = await gatherDispatchInputs({ policy, now, inspectMachines, ...inputArgs });
   const decision = inputs.snapshot
     ? decideDispatch({
         snapshot: inputs.snapshot,
@@ -67,10 +73,10 @@ export async function planDispatch({ policy, request = {}, now = Date.now, ...in
         scoresSummary: inputs.scoresSummary,
         speedMetrics: inputs.speedMetrics,
         request,
-        now: decisionNow,
+        now: inputs.now,
       })
     : null;
-  return { ...inputs, decision, now: decisionNow };
+  return { ...inputs, decision: decision && inspectMachines ? { ...decision, machines } : decision };
 }
 
 /** 速度窗口天数：1..365 的整数，缺省 30。 */

@@ -17,6 +17,7 @@ import {
   renderDashboardHtml,
   startDashboardServer,
 } from '../src/index.mjs';
+import { formatMachineHint } from '../src/core/machines.mjs';
 import { planDispatch, resolveDays, resolveT3RefreshTimeoutMsFromSources } from '../src/context.mjs';
 
 const HELP_EN = `modelpace - Multi-model dispatch, quota pacing & acceptance scoring for T3 Code
@@ -39,6 +40,7 @@ Plan options:
   --wait-minutes N      Max minutes willing to wait for a reset (0..1440)
   --claude-model ID     Optional Claude model family (e.g. sonnet, opus)
   --snapshot FILE|-     Usage snapshot JSON file (v2, T3 getConfig, v1, or Claude JSON)
+  --machines FILE|-     Array of t3_environment_read results for machine load hints (plan only)
   --budget FILE         Optional pay-as-you-go budget overlay JSON file
   --t3-origin URL       Live T3 server origin (or MODELPACE_ORIGIN)
   --t3-token TOKEN      Bearer token for T3 server (or MODELPACE_TOKEN)
@@ -96,7 +98,8 @@ const HELP_ZH = `modelpace - 面向 T3 Code 的多模型派发、节奏门控与
      （离线回放：plan --snapshot examples/sample-snapshot.json --now 2026-11-23T07:05:00Z --task slice）
   2. 看 "建议动作" 一行：run 就把打印的 delegate_task target 交给 delegate_task；refresh 看理由里的提示
   3. 独立验证结果后记录：modelpace record --json record.json（模板：examples/record.example.json）
-  选项与英文帮助相同（modelpace --help）；Agent 请读 AGENTS.md
+  --machines FILE|-     传入 t3_environment_read 结果的 JSON 数组，用于机器忙闲提示（仅 plan）
+  其他选项见英文帮助（modelpace --help）；Agent 请读 AGENTS.md
 `;
 
 async function readStdin(stream) {
@@ -340,6 +343,7 @@ export async function runCli(
         '--config', '--slot', '--task', '--tier', '--wait-minutes', '--claude-model',
         '--snapshot', '--budget', '--t3-origin', '--t3-token', '--t3-token-cmd',
         '--t3-refresh-timeout',
+        ...(cmd === 'plan' ? ['--machines'] : []),
         '--scores', '--speed', '--format', '--lang', '--days', '--out', '--port', '--now',
       ],
       ['--t3-auto', '--speed-scan'],
@@ -365,6 +369,9 @@ export async function runCli(
     const { policy, builtin } = loadConfig(opts.config, env);
     const snapshotSource = opts.snapshot ?? env.MODELPACE_SNAPSHOT;
     if (cmd === 'serve' && snapshotSource === '-') throw new Error('serve cannot read the snapshot from stdin');
+    if (snapshotSource === '-' && opts.machines === '-') {
+      throw new Error('--snapshot and --machines cannot both read from stdin');
+    }
     const waitMinutes = opts['wait-minutes'] !== undefined ? Number(opts['wait-minutes']) : 0;
     const request = {
       ...(opts.slot ? { slot: opts.slot } : {}),
@@ -381,10 +388,15 @@ export async function runCli(
         : snapshotSource === '-'
           ? parseJson(await readStdin(stdin), 'The snapshot on stdin')
           : readJsonFile(snapshotSource, 'a saved usage snapshot; examples/sample-snapshot.json shows the shape');
+      const machines = opts.machines === '-'
+        ? parseJson(await readStdin(stdin), 'The machines on stdin')
+        : opts.machines === undefined ? undefined : readJsonFile(opts.machines);
       return planDispatch({
         policy,
         request,
         rawSnapshot,
+        machines,
+        inspectMachines: cmd === 'plan',
         origin: opts['t3-origin'] ?? env.MODELPACE_ORIGIN,
         bearer: opts['t3-token'] ?? env.MODELPACE_TOKEN,
         tokenCommand: opts['t3-token-cmd'] ?? env.MODELPACE_TOKEN_CMD,
@@ -427,6 +439,8 @@ export async function runCli(
       } else {
         if (builtin) write(BUILTIN_NOTE[lang]);
         write(formatDecisionText(outputDecision, { lang }));
+        const hint = outputDecision.machines && formatMachineHint(outputDecision.machines, { lang });
+        if (hint) write(hint + '\n');
         if (outputDecision.skillChecks) {
           write(formatSkillChecksText(outputDecision.skillChecks, outputDecision.recommended?.instanceId, { lang }));
         }

@@ -54,6 +54,7 @@ Without `--config` the built-in policy is used (instances `codex`, `claudeAgent`
 | Situation | Command | MCP tool |
 | --- | --- | --- |
 | About to call `delegate_task` | `modelpace plan --t3-auto --task <general\|research\|review\|slice\|long> --format json` | `dispatch_plan` |
+| Comparing load for builds or full test suites | Add `--machines FILE\|-` to `plan` with a JSON array of `t3_environment_read` results. | `dispatch_plan` with `machines` |
 | A task depends on a specific local Skill copy | Add `--skill-ref DIR --skill-copy INSTANCE=DIR` to `plan`. See [scope and limits](docs/SCHEMA.md#skill-copy-checks). | CLI only |
 | A delegated result was independently verified (tests, diff, user acceptance) | `modelpace record --json FILE\|-` | `dispatch_record` |
 | Asked why a model is (not) preferred | `modelpace scores` | `dispatch_scores` |
@@ -66,7 +67,7 @@ Never record a result on the sub-agent's own say-so. `plan` never changes anythi
 
 ## Reading a plan
 
-`--format json` returns `{ action, recommended, waitUntil, redeemCandidate, nextCheckAt, reasons, candidates }`.
+`--format json` returns `{ action, recommended, waitUntil, redeemCandidate, nextCheckAt, reasons, candidates, machines }`. Read `machines.hint` for optional advice on where to run heavy commands.
 
 | `action` | Do this |
 | --- | --- |
@@ -112,7 +113,7 @@ Inside T3 Code there is no separate MCP setting for this: T3 Code starts Claude 
 
 | Tool | Arguments (all optional unless marked) | Returns |
 | --- | --- | --- |
-| `dispatch_plan` | `task`, `tier`, `slot`, `waitMinutes`, `claudeModel`, `configPath`, `scoresPath`, `t3Auto`, `t3RefreshTimeoutSeconds`, `t3Origin`, `snapshotPath`, `snapshot`, `budgetPath`, `includeSpeed`, `speedMetrics`, `days` | The plan object above |
+| `dispatch_plan` | `task`, `tier`, `slot`, `waitMinutes`, `claudeModel`, `configPath`, `scoresPath`, `t3Auto`, `t3RefreshTimeoutSeconds`, `t3Origin`, `snapshotPath`, `snapshot`, `machines`, `budgetPath`, `includeSpeed`, `speedMetrics`, `days` | The plan object above |
 | `dispatch_record` | `record` (required), `scoresPath`, `configPath` | `{ file, identity, task, warnings }` |
 | `dispatch_scores` | `scoresPath`, `configPath` | Cells with pass rate, 90% interval, median duration, cost; ranking per task |
 | `dispatch_speed` | `days`, `scoresPath`, `configPath` | `{ days, ranking, metrics, sources, warnings }` |
@@ -122,10 +123,11 @@ Failures come back as a tool result with `isError: true` and a message that says
 ## Data and privacy
 
 - Network: only the T3 origin you give (`--t3-origin`) or the local T3 Code server found by `--t3-auto`. No telemetry.
-- `--t3-auto` (or `MODELPACE_AUTO=1`) runs the local T3 CLI: `t3 auth session issue --scope orchestration:read --ttl 2m --label modelpace`, reads `server.getConfig`, and revokes the session. Refresh is off by default (`0`, single `server.getConfig` read). When explicitly enabled via `--t3-refresh-timeout <seconds>`, `t3RefreshTimeoutSeconds`, or `MODELPACE_T3_REFRESH_TIMEOUT` (> 0), if any enabled instance has missing `usageLimits` or `usageLimits.checkedAt` older than `pacing.maxSnapshotAgeMinutes` (default 15), it calls `server.refreshProviders` — causing T3 to probe each stale provider (spawning the official CLI once per Antigravity account) — and polls `server.getConfig` for at most the given number of seconds (stopping early when all refresh, 10s after the latest target refreshes if another stays stale, or on error by falling back to the last successfully read config); when data is already fresh, no extra RPC is sent. The token can only read orchestration state, not open terminals or write files, and lives at most 2 minutes. It is on only when you pass the flag or variable; ask the user before first use, or avoid it with `--snapshot FILE` or `--t3-origin URL` plus `MODELPACE_TOKEN`. Each `plan` issues one session; `serve --t3-auto` issues one every 15 seconds.
+- `--t3-auto` (or `MODELPACE_AUTO=1`) runs the local T3 CLI: `t3 auth session issue --scope orchestration:read --ttl 2m --label modelpace`, reads `server.getConfig`, and revokes the session. Refresh is off by default (`0`, single `server.getConfig` read). For `plan`, it also tries one `server.getHostResources` read for host CPU and memory on the same 2-minute session and connection, with a two-second timeout. `plan --t3-origin` uses its existing quota connection for the same read. When explicitly enabled via `--t3-refresh-timeout <seconds>`, `t3RefreshTimeoutSeconds`, or `MODELPACE_T3_REFRESH_TIMEOUT` (> 0), if any enabled instance has missing `usageLimits` or `usageLimits.checkedAt` older than `pacing.maxSnapshotAgeMinutes` (default 15), it calls `server.refreshProviders` — causing T3 to probe each stale provider (spawning the official CLI once per Antigravity account) — and polls `server.getConfig` for at most the given number of seconds (stopping early when all refresh, 10s after the latest target refreshes if another stays stale, or on error by falling back to the last successfully read config); when data is already fresh, no quota refresh RPC is sent. The token can only read orchestration state, not open terminals or write files, and lives at most 2 minutes. It is on only when you pass the flag or variable; ask the user before first use, or avoid it with `--snapshot FILE` or `--t3-origin URL` plus `MODELPACE_TOKEN`. Each `plan` issues one session; `serve --t3-auto` issues one every 15 seconds.
 - `speed --source t3` runs the same CLI with `--scope diagnostics:read` (needed by `server.getUsageSummary`), reads one usage summary for the window (T3 scans its own provider logs and waits for it to finish), and revokes the session. Ask the user before first use. Only per-model speed histograms and dispatch counts are used; paths, session ids and titles in the summary are never written out.
 - `speed --format png` starts headless Chrome or Chromium on a temporary local HTML file, reads the picture back from the page and deletes the temporary directory. The picture holds model names, client labels and numbers only; check it by eye before it leaves the machine, and use `--hide` for any row that should not appear.
 - Optional Skill checks read the files in explicitly supplied Skill directories. Only pass trusted directories without secrets.
+- Other machine readings come from the `--machines` file or stdin, or the MCP `machines` argument. Modelpace contacts only the quota host.
 - Local files read: the config, snapshot and budget files you pass; the ledger; and, only for `speed`, `dashboard`, `serve`, `plan --speed-scan` and `includeSpeed`, session logs for timestamps, model names and token counts (`~/.claude/projects`, `~/.codex/sessions`, the OpenCode database, `~/.gemini/antigravity`; override with `MODELPACE_CLAUDE_DIR`, `MODELPACE_CODEX_DIR`, `MODELPACE_OPENCODE_DB`, `MODELPACE_ANTIGRAVITY_PATHS`).
 - Local files written: the ledger (default `$XDG_DATA_HOME/modelpace/scores.jsonl`, i.e. `~/.local/share/modelpace/scores.jsonl`; `%LOCALAPPDATA%\modelpace\scores.jsonl` on Windows; mode 0600) and the speed cache (`~/.cache/modelpace/speed-cache.json`). Missing directories are created with mode 0700; existing ones are left alone.
 - Credential files are never read. Prefer `MODELPACE_TOKEN` or `--t3-token-cmd` over `--t3-token`, which shows in the process list.

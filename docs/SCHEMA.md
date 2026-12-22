@@ -169,7 +169,7 @@ On write, `record` and `dispatch_record` warn (and still write) when `provider` 
 
 ## Snapshot (`schemaVersion: 2`)
 
-`plan --snapshot FILE|-` accepts this shape, a raw T3 `server.getConfig` response, or what `--t3-auto` / `--t3-origin` fetch live (which are converted to this shape; by default `--t3-auto` reads `server.getConfig` once, and explicit `--t3-refresh-timeout <seconds>` / `t3RefreshTimeoutSeconds` / `MODELPACE_T3_REFRESH_TIMEOUT` > 0 — off by default — triggers `server.refreshProviders` when enabled instances have missing or stale `usageLimits.checkedAt`, causing T3 to probe each stale provider and spawn the official CLI once per Antigravity account, blocking up to the given seconds while stopping early once all refresh or 10s after the latest refresh, and making zero extra calls when fresh). Timestamps are ISO 8601 strings.
+`plan --snapshot FILE|-` accepts this shape, a raw T3 `server.getConfig` response, or what `--t3-auto` / `--t3-origin` fetch live (which are converted to this shape; by default `--t3-auto` reads `server.getConfig` once, and explicit `--t3-refresh-timeout <seconds>` / `t3RefreshTimeoutSeconds` / `MODELPACE_T3_REFRESH_TIMEOUT` > 0 — off by default — triggers `server.refreshProviders` when enabled instances have missing or stale `usageLimits.checkedAt`, causing T3 to probe each stale provider and spawn the official CLI once per Antigravity account, blocking up to the given seconds while stopping early once all refresh or 10s after the latest refresh, and skipping quota refresh calls when fresh). Timestamps are ISO 8601 strings.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -201,6 +201,23 @@ On write, `record` and `dispatch_record` warn (and still write) when `provider` 
 | `windowDurationMins` | Window length; with `resetsAt` it gives the Even Pace line. |
 | `pool` | Model-family pool (`gemini`, `carbon`, `argon`, ...) or `null`. |
 | `modelIds`, `providerIds` | Optional restriction of the window to models/providers, or `null`. |
+
+## Machine load hints
+
+`plan --machines FILE|-` and MCP `dispatch_plan` argument `machines` accept an optional JSON array of `t3_environment_read` results. Use `t3_environment_links` to find linked environments. Each entry needs `environmentId` and `label`. When present, `machine` supplies `pressure` (the `memory`, `cpu`, `io`, and `disk` levels `none`, `elevated`, or `severe`), `cpuCount`, `cpuUsedPercent` (0–100 or null), `memoryAvailableGb`, and `memoryTotalGb`. Older responses may omit `machine`. Use stdin for at most one of `--machines` and `--snapshot`.
+
+Live plans try `server.getHostResources` once on the quota connection and wait at most two seconds for it. Missing or failed readings are unknown. The local identity is `server.getConfig.environment`. An input entry with that `environmentId` is excluded from `others` and supplies the local reading when live telemetry is unavailable. A replayed raw T3 config can supply the same identity for matching.
+
+JSON plans always include `machines`, set to null when there are no readings or otherwise an object with these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `local` | Machine running the quota source, or null if its identity and reading are both unknown. |
+| `others` | Linked machine entries, in input order. |
+| `roomiest` | The non-busy linked entry with the highest CPU count × idle CPU fraction × available memory fraction. Both percentages and a positive CPU count are required. Equal scores keep input order. Null when no entry qualifies. |
+| `hint` | English advice for heavy commands when the local machine is busy, otherwise null. CLI text prints this advice in the selected language. |
+
+Each entry has `environmentId`, `label`, `busy`, `reasons`, `cpuCount`, `cpuUsedPercent`, `memoryAvailablePercent`, and `sampledAt` (Unix epoch milliseconds). Unavailable fields are null. `busy` is true when any supplied pressure is elevated or severe, CPU usage is at least 90%, or available memory is below 10%. It is null when both percentages are unavailable and no pressure indicates a problem. Machine readings are advisory and quota still determines the action, recommendation, and candidate order.
 
 ## Skill copy checks
 

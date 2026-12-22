@@ -17,7 +17,7 @@ const execFileAsync = promisify(execFile);
 export const T3_BUNDLE_ID = 'com.t3tools.t3code';
 const SESSION_TTL = '2m';
 const SESSION_LABEL = 'modelpace';
-// server.getConfig 与 server.refreshProviders 只需要这一项权限；不传 --scope 时 T3 会签发包含终端与文件写入的标准客户端全套权限。
+// server.getConfig、server.getHostResources 与 server.refreshProviders 只需要这一项权限；不传 --scope 时 T3 会签发包含终端与文件写入的标准客户端全套权限。
 const SESSION_SCOPE = 'orchestration:read';
 const SERVER_ENTRY = 'Contents/Resources/app.asar/apps/server/dist/bin.mjs';
 const DEFAULT_REFRESH_TIMEOUT_MS = 0;
@@ -465,7 +465,11 @@ export async function withT3Session(
  * （全部完成、至少一个完成且随后 10 秒无新进展、或到达上限即停；刷新/轮询出错返回最后一次成功读到的配置），
  * 无论成败都吊销该会话。不读取任何凭据或 auth 缓存文件。
  */
-export async function fetchT3AutoConfig({
+export function fetchT3AutoConfig(options = {}) {
+  return withT3AutoConfig(options, (config) => config);
+}
+
+export async function withT3AutoConfig({
   env = process.env,
   homeDir = os.homedir(),
   baseDir,
@@ -482,14 +486,14 @@ export async function fetchT3AutoConfig({
   refreshTimeoutMs = DEFAULT_REFRESH_TIMEOUT_MS,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   platform = process.platform,
-} = {}) {
+}, use) {
   const readNow = typeof now === 'function' ? now : () => now;
   const readMonotonic = typeof monotonicNow === 'function' ? monotonicNow : () => monotonicNow;
   return withT3Session(
     { scope: SESSION_SCOPE, env, homeDir, baseDir, origin, cli, run, timeoutMs, platform },
     async ({ origin: serverOrigin, bearer }) => {
       if (fetchConfig) {
-        return await fetchConfig({ origin: serverOrigin, bearer, timeoutMs });
+        return await use(await fetchConfig({ origin: serverOrigin, bearer, timeoutMs }));
       }
       const initController = new AbortController();
       const initTimer = setTimeout(() => initController.abort(), timeoutMs);
@@ -506,25 +510,24 @@ export async function fetchT3AutoConfig({
         config = await getConfig();
         clearTimeout(initTimer);
 
-        if (!(refreshTimeoutMs > 0)) return config;
-
-        const plan = findStaleRefreshPlan(config, policy, readNow());
-        if (plan.staleProviderIds.length === 0 && plan.staleSourceAccountKeys.length === 0) {
-          return config;
+        if (refreshTimeoutMs > 0) {
+          const plan = findStaleRefreshPlan(config, policy, readNow());
+          if (plan.staleProviderIds.length > 0 || plan.staleSourceAccountKeys.length > 0) {
+            config = await refreshStaleTargets({
+              rpc,
+              getConfig,
+              initialConfig: config,
+              plan,
+              policy,
+              readNow,
+              monotonicNow: readMonotonic,
+              sleep,
+              refreshTimeoutMs,
+              pollIntervalMs,
+            });
+          }
         }
-
-        return await refreshStaleTargets({
-          rpc,
-          getConfig,
-          initialConfig: config,
-          plan,
-          policy,
-          readNow,
-          monotonicNow: readMonotonic,
-          sleep,
-          refreshTimeoutMs,
-          pollIntervalMs,
-        });
+        return await use(config, rpc);
       } finally {
         clearTimeout(initTimer);
         rpc?.close();

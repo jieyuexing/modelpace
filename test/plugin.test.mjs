@@ -30,6 +30,7 @@ test('plugin.json follows the Agent Plugins 1.0 shape the T3 host loader accepts
     assert.ok(view.title.length <= 60);
   }
   assert.deepEqual(extension.provides.map((service) => service.name), ['dispatch.plan', 'dispatch.scores', 'dispatch.speed']);
+  assert.equal(extension.provides[0].methods[0].input.properties.machines?.type, 'array');
   for (const service of extension.provides) {
     assert.match(service.name, /^[a-z][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*$/);
     for (const method of service.methods) {
@@ -67,6 +68,17 @@ test('the plugin serves read-only services and dashboard handlers by reusing the
 
     const decision = await services['dispatch.plan'].run({ task: 'slice', tier: 'personal' });
     assert.ok(['run', 'wait', 'redeem', 'refresh', 'pause'].includes(decision.action));
+    const withMachines = await services['dispatch.plan'].run({
+      task: 'slice', tier: 'personal',
+      machines: [{
+        environmentId: 'desktop', label: 'desktop',
+        machine: {
+          pressure: { memory: 'none', cpu: 'none', io: 'none', disk: 'none' },
+          cpuCount: 16, cpuUsedPercent: 10, memoryAvailableGb: 16, memoryTotalGb: 32,
+        },
+      }],
+    });
+    assert.equal(withMachines.machines.roomiest.environmentId, 'desktop');
     const codex = decision.candidates.find((c) => c.model === 'gpt-5.3-codex');
     assert.ok(Math.abs(codex.speedLongRate - 150) / 150 <= 0.01);
 

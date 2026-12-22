@@ -51,9 +51,11 @@ export function startMockT3Server({
   serverConfigPayload,
   getServerConfig,
   onRefreshProviders,
+  getHostResources = () => { throw new Error('Unknown method: server.getHostResources'); },
 }) {
   const requests = [];
   let getConfigCount = 0;
+  let connectionCount = 0;
   const server = http.createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/api/auth/websocket-ticket') {
       if (req.headers.authorization !== `Bearer ${expectedToken}`) {
@@ -88,6 +90,7 @@ export function startMockT3Server({
         `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
     sockets.add(socket);
+    connectionCount++;
     let recv = Buffer.alloc(0);
     let sawPong = false;
 
@@ -126,6 +129,14 @@ export function startMockT3Server({
           }
           socket.write(encodeWsTextFrame(JSON.stringify({ _tag: 'Ping' })));
           sendExit(msg.id, exit);
+        } else if (msg._tag === 'Request' && msg.tag === 'server.getHostResources') {
+          requests.push({ tag: msg.tag, payload: msg.payload });
+          try {
+            const payload = getHostResources();
+            if (payload !== undefined) sendExit(msg.id, { _tag: 'Success', value: payload });
+          } catch (error) {
+            sendExit(msg.id, { _tag: 'Failure', cause: { message: error.message } });
+          }
         } else if (msg._tag === 'Request' && msg.tag === 'server.refreshProviders') {
           requests.push({ tag: msg.tag, payload: msg.payload });
           let exit;
@@ -154,6 +165,7 @@ export function startMockT3Server({
       resolve({
         origin: `http://127.0.0.1:${addr.port}`,
         requests,
+        get connectionCount() { return connectionCount; },
         close: () => {
           for (const s of sockets) s.destroy();
           return new Promise((done) => server.close(done));

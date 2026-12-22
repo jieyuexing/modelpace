@@ -267,12 +267,30 @@ export function validateT3ServerConfig(config) {
   return config;
 }
 
-export async function fetchT3ServerConfig(options = {}) {
+export function fetchT3ServerConfig(options = {}) {
+  return withT3ServerConfig(options, (config) => config);
+}
+
+export async function withT3ServerConfig(options, use) {
   const rpc = await connectT3(options);
   try {
     const exit = await rpc.call('server.getConfig', {});
-    return validateT3ServerConfig(unwrapRpcExit(exit));
+    return await use(validateT3ServerConfig(unwrapRpcExit(exit)), rpc);
   } finally {
     rpc.close();
+  }
+}
+
+export async function readT3HostResources(rpc) {
+  let timer;
+  try {
+    return await Promise.race([
+      rpc.call('server.getHostResources', {}).then(unwrapRpcExit),
+      new Promise((resolve) => { timer = setTimeout(resolve, 2_000, null); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

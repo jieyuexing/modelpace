@@ -45,7 +45,8 @@
                   "task": { "type": "string", "enum": ["general", "research", "review", "slice", "long"] },
                   "tier": { "type": "string" },
                   "slot": { "type": "string" },
-                  "waitMinutes": { "type": "number", "minimum": 0, "maximum": 1440 }
+                  "waitMinutes": { "type": "number", "minimum": 0, "maximum": 1440 },
+                  "machines": { "type": "array", "items": { "type": "object" }, "description": "Optional t3_environment_read results for machine load hints." }
                 }
               }
             }
