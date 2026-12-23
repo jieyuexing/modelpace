@@ -1191,6 +1191,129 @@ test('failoverTarget & validatePolicy: fail-closed tier enforcement, exact minRe
   assert.equal(noResetRes.reason, 'reset_unknown');
 });
 
+test('failoverTarget: provider_failure switches without resetAt or failing instance snapshot, leaving old triggers unchanged', () => {
+  const policy = makeFailoverPolicy();
+  const codexTarget = { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } };
+  const healthySnap = makeFailoverSnapshot();
+  const missingSnap = makeFailoverSnapshot();
+  delete missingSnap.instances.codex;
+  const base = { policy, currentTarget: codexTarget, tier: 'T3', trigger: 'provider_failure', now: NOW };
+
+  // 失败实例缺失快照且无有效未来 resetAt，以及失败实例快照仍健康时，均应切换
+  for (const [snapshot, resetAt] of [
+    [missingSnap, null],
+    [missingSnap, 'not-a-timestamp'],
+    [missingSnap, NOW - 5 * 60_000],
+    [missingSnap, NOW + 10 * 60_000],
+    [healthySnap, null],
+  ]) {
+    const res = failoverTarget({ ...base, snapshot, resetAt });
+    assert.equal(res.changed, true);
+    assert.equal(res.slot, 'lead');
+    assert.equal(res.trigger, 'provider_failure');
+    assert.equal(res.resetWaitMinutes, null);
+    assert.equal(res.selectedCandidateId, 'ultra-neon-lead');
+    assert.equal(res.target.providerInstanceId, 'antigravity');
+    assert.equal(res.target.model, 'gemini-4-neon');
+    assert.deepEqual(res.target.options, { thought_level: 'high' });
+    assert.match(res.reason, /^failover\(provider_failure\):/);
+  }
+
+  // 旧触发方式行为不变
+  assert.equal(failoverTarget({ ...base, snapshot: healthySnap, trigger: 'usage_limit', resetAt: null }).reason, 'reset_unknown');
+  assert.equal(failoverTarget({ ...base, snapshot: healthySnap, trigger: 'turn_boundary' }).reason, 'current_not_blocked');
+});
+
+test('failoverTarget: provider_failure excludes current and excludedInstanceIds without jumping back', () => {
+  const base = {
+    snapshot: makeFailoverSnapshot(),
+    policy: makeFailoverPolicy(),
+    tier: 'T3',
+    trigger: 'provider_failure',
+    now: NOW,
+  };
+  const codexTarget = { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } };
+
+  // 依次失败：codex -> antigravity -> claudeAgent（conserve）-> no_eligible_peer（不回跳、不降档）
+  const hop1 = failoverTarget({ ...base, currentTarget: codexTarget, excludedInstanceIds: Object.freeze([' codex ', '', null]) });
+  assert.equal(hop1.changed, true);
+  assert.equal(hop1.selectedCandidateId, 'ultra-neon-lead');
+  assert.equal(hop1.target.providerInstanceId, 'antigravity');
+
+  const hop2 = failoverTarget({ ...base, currentTarget: hop1.target, excludedInstanceIds: Object.freeze(['codex', 'antigravity']) });
+  assert.equal(hop2.changed, true);
+  assert.equal(hop2.selectedCandidateId, 'claude-opus-lead');
+  assert.equal(hop2.target.providerInstanceId, 'claudeAgent');
+  assert.deepEqual(hop2.target.options, { effort: 'high' });
+
+  const hop3 = failoverTarget({ ...base, currentTarget: hop2.target, excludedInstanceIds: Object.freeze(['codex', 'antigravity', 'claudeAgent']) });
+  assert.equal(hop3.changed, false);
+  assert.equal(hop3.reason, 'no_eligible_peer');
+  assert.equal(hop3.trigger, 'provider_failure');
+  assert.equal(hop3.slot, 'lead');
+
+  // 直接排除首选健康替补 antigravity 时，改选 claudeAgent
+  const skipTop = failoverTarget({ ...base, currentTarget: codexTarget, excludedInstanceIds: ['antigravity'] });
+  assert.equal(skipTop.changed, true);
+  assert.equal(skipTop.target.providerInstanceId, 'claudeAgent');
+});
+
+test('failoverTarget: provider_failure preserves slot, health, data tier, quality gate, and pinned guard', () => {
+  const policy = makeFailoverPolicy();
+  const codexTarget = { providerInstanceId: 'codex', model: 'gpt-6.3-astra' };
+  const claudeExhausted = {
+    windows: [
+      { id: 'five_hour', kind: 'session', usedPercent: 10, resetsAt: hoursLater(4), windowDurationMins: 300 },
+      { id: 'seven_day', kind: 'weekly', usedPercent: 100, resetsAt: hoursLater(120), windowDurationMins: 10080 },
+    ],
+  };
+  const base = { policy, tier: 'T3', trigger: 'provider_failure', now: NOW };
+
+  // 资料档位 T3 不选 T4（opencode）
+  const workerBlockedT4 = failoverTarget({
+    ...base,
+    snapshot: makeFailoverSnapshot({ claudeAgent: claudeExhausted }),
+    currentTarget: { providerInstanceId: 'antigravity', model: 'gemini-4-hydrogen' },
+    excludedInstanceIds: ['codex'],
+  });
+  assert.equal(workerBlockedT4.changed, false);
+  assert.equal(workerBlockedT4.slot, 'worker');
+  assert.equal(workerBlockedT4.reason, 'no_eligible_peer');
+
+  // 替补快照过期时返回 snapshot_unknown
+  const unknownSubRes = failoverTarget({
+    ...base,
+    snapshot: makeFailoverSnapshot({
+      antigravity: { checkedAt: new Date(NOW - 30 * 60_000).toISOString() },
+      claudeAgent: claudeExhausted,
+    }),
+    currentTarget: codexTarget,
+  });
+  assert.equal(unknownSubRes.changed, false);
+  assert.equal(unknownSubRes.reason, 'snapshot_unknown');
+
+  // 默认 demote 模式下跳过质量低于门槛的替补
+  const scoresSummary = summarizeDispatchScores(
+    makeScoreRecords('antigravity-ultra', 'gemini-4-neon', 'high', 'default', 5, { passCount: 2, task: 'slice' }),
+    { minSamples: 5, minPassRate: 0.85 },
+  );
+  const qualityFiltered = failoverTarget({
+    ...base,
+    snapshot: makeFailoverSnapshot(),
+    scoresSummary,
+    currentTarget: codexTarget,
+    task: 'slice',
+  });
+  assert.equal(qualityFiltered.changed, true);
+  assert.equal(qualityFiltered.selectedCandidateId, 'claude-opus-lead');
+  assert.equal(qualityFiltered.target.providerInstanceId, 'claudeAgent');
+
+  // pinned 仍直接放行不切换
+  const pinnedRes = failoverTarget({ ...base, snapshot: makeFailoverSnapshot(), currentTarget: codexTarget, pinned: true });
+  assert.equal(pinnedRes.changed, false);
+  assert.equal(pinnedRes.reason, 'pinned');
+});
+
 test('B-1 rebalanceTarget: never crosses modelTiers (T2 stays in T2, never jumps to T1 or T4) and legacy policies stay within same priority', () => {
   const policy = makeFailoverPolicy();
   policy.instances.antigravity_2 = {

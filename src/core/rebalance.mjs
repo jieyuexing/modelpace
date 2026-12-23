@@ -458,7 +458,9 @@ export function rebalanceTarget({
 
 /**
  * 跨号故障转移纯函数：
- * 在撞限（usage_limit）或轮次边界（turn_boundary）决定是否将已有会话切到同槽位、同/更高安全档位的健康替代号；
+ * 在撞限（usage_limit）、轮次边界（turn_boundary）或显式提供方故障（provider_failure）时，
+ * 决定是否将已有会话切到同槽位、同/更高安全档位的健康替代号；
+ * provider_failure 不要求未来的 resetAt 或失败者健康快照，并排除 currentTarget 及 excludedInstanceIds（不回跳）；
  * 优先选非 conserve 候选（仅当全部替补都在 conserve 时才退回 rankedEligible 首位），未命中条件一律 fail-open。
  */
 export function failoverTarget({
@@ -476,6 +478,7 @@ export function failoverTarget({
   trigger = 'turn_boundary',
   resetAt = null,
   minResetWaitMinutes = 60,
+  excludedInstanceIds = [],
   pinned = false,
 } = {}) {
   const policy = normalizePolicy(rawPolicy);
@@ -517,9 +520,21 @@ export function failoverTarget({
   if (!currentInstanceId) {
     return unchanged('missing_current_target');
   }
-  if (trigger !== 'usage_limit' && trigger !== 'turn_boundary') {
+  if (
+    trigger !== 'usage_limit' &&
+    trigger !== 'turn_boundary' &&
+    trigger !== 'provider_failure'
+  ) {
     return unchanged('unsupported_trigger');
   }
+  const excludedInstances = new Set(
+    Array.isArray(excludedInstanceIds)
+      ? excludedInstanceIds
+          .filter((id) => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : [],
+  );
 
   const slot = findFailoverSlot(policy, {
     explicitSlot,
@@ -648,6 +663,7 @@ export function failoverTarget({
   const currentPriority = decisionCurrentCand?.priority ?? rawCurrentCand?.priority ?? null;
   const isSubstituteAllowed = (c) => {
     if (c.instanceId === currentInstanceId) return false;
+    if (excludedInstances.has(c.instanceId)) return false;
     if (policy.scoring.mode !== 'advisory' && c.qualityTier === 'below_threshold') return false;
     if (slotDef.balanceMode === 'pace-first' && currentPriority != null && c.priority > currentPriority) {
       return false;
