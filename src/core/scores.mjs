@@ -251,7 +251,8 @@ export function readDispatchRecords(options = {}) {
     try {
       records.push(validateDispatchRecord(JSON.parse(line), config));
     } catch (error) {
-      throw new Error(`Corrupt or invalid dispatch record at line ${index + 1}: ${error.message}`);
+      const reason = options.redactErrors ? '' : `: ${error.message}`;
+      throw new Error(`Corrupt or invalid dispatch record at line ${index + 1}${reason}`);
     }
   }
   return records;
@@ -499,7 +500,7 @@ export function collectDispatchScores(options = {}, config = {}) {
 }
 
 export function collectDispatchPairScores(options = {}, config = {}) {
-  const records = readDispatchRecords({ ...options, config });
+  const records = readDispatchRecords({ ...options, config, redactErrors: true });
   const minSamples = config.minSamples ?? DEFAULT_SCORING_CONFIG.minSamples;
   const groups = new Map();
   let cancelledRecords = 0;
@@ -511,7 +512,7 @@ export function collectDispatchPairScores(options = {}, config = {}) {
     if (!groups.has(key)) {
       groups.set(key, {
         task, identity, scorer,
-        validRecords: 0, cancelledRecords: 0, successfulRecords: 0, firstPassRecords: 0,
+        validRecords: 0, cancelledRecords: 0, successfulRecords: 0, firstPassRecords: 0, firstPassConflicts: 0,
         reworkRounds: 0, reworkedRecords: 0, durations: [], quotaDeltas: [],
       });
     }
@@ -522,9 +523,10 @@ export function collectDispatchPairScores(options = {}, config = {}) {
       continue;
     }
     pair.validRecords++;
+    if (record.firstPass && record.reworkRounds > 0) pair.firstPassConflicts++;
     if (dispatchSucceeded(record)) {
       pair.successfulRecords++;
-      if (record.firstPass) pair.firstPassRecords++;
+      if (record.firstPass && record.reworkRounds === 0) pair.firstPassRecords++;
     }
     pair.reworkRounds += record.reworkRounds;
     if (record.reworkRounds > 0) pair.reworkedRecords++;
@@ -555,7 +557,7 @@ export function formatDispatchPairScores(summary, { lang = 'en' } = {}) {
   if (summary.totalRecords === 0) return [zh ? '暂无评分记录' : 'No dispatch records found.'];
 
   const metric = (value, samples, total, unit) => {
-    const reading = value === null ? (zh ? '未记录' : 'n/a') : `${value} ${unit}`;
+    const reading = value === null ? (zh ? '未记录' : 'n/a') : `${Number(value.toPrecision(12))} ${unit}`;
     const missing = total - samples;
     return zh ? `${reading}（覆盖 ${samples}/${total}，缺失 ${missing}）` : `${reading} (${samples}/${total} recorded, ${missing} missing)`;
   };
@@ -574,6 +576,11 @@ export function formatDispatchPairScores(summary, { lang = 'en' } = {}) {
     lines.push(zh
       ? `  有效 ${validRecords} · 取消 ${cancelledRecords} · 成功 ${successfulRecords} · 首过 ${firstPassRecords} · 返工 ${reworkRounds} 轮（${reworkedRecords} 条）`
       : `  Valid ${validRecords} · Cancelled ${cancelledRecords} · Succeeded ${successfulRecords} · First pass ${firstPassRecords} · Rework rounds ${reworkRounds} · Records with rework ${reworkedRecords}`);
+    if (pair.firstPassConflicts > 0) {
+      lines.push(zh
+        ? `  首过标记与返工记录冲突 ${pair.firstPassConflicts} 条，未计入首过`
+        : `  First-pass flag conflicts with rework on ${pair.firstPassConflicts} record(s), excluded from first passes`);
+    }
     lines.push(zh ? `  耗时中位数 ${duration} · 额度变动中位数 ${quota}` : `  Median duration ${duration} · Median quota delta ${quota}`);
   }
   return lines;

@@ -176,7 +176,8 @@ With `--format json`, the report contains `totalRecords`, `validRecords`, `cance
 | Field | Meaning |
 | --- | --- |
 | `validRecords`, `cancelledRecords` | Counts of non-cancelled and cancelled ledger rows. Repeated `taskId` values count once per row. Cancelled rows only contribute to the cancellation and overall totals, and a cancellation-only group is still listed. |
-| `successfulRecords`, `firstPassRecords` | Rows that meet the existing `dispatchSucceeded` rule, and the subset also marked `firstPass`. |
+| `successfulRecords`, `firstPassRecords` | Rows that meet the existing `dispatchSucceeded` rule, and the subset also marked `firstPass` with zero rework rounds. |
+| `firstPassConflicts` | Non-cancelled rows marked `firstPass` with positive rework rounds. These are excluded from first passes. |
 | `reworkRounds`, `reworkedRecords` | Sum of rework rounds and count of rows with at least one round. |
 | `durationMedianMin`, `durationSamples` | Median wall time in minutes and count of recorded times, including measurements on failed or interrupted rows. |
 | `quotaDeltaMedian`, `quotaDeltaSamples` | Median quota delta in percentage points and count of recorded deltas, including measurements on failed or interrupted rows. |

@@ -335,7 +335,10 @@ export async function runCli(
   }
 
   if (cmd === 'scores') {
-    const { opts } = parseFlags(rest, ['--scores', '--config', '--format', '--lang'], ['--by-pair']);
+    const { opts, positional } = parseFlags(rest, ['--scores', '--config', '--format', '--lang'], ['--by-pair']);
+    if (opts['by-pair'] && positional.length) {
+      throw new Error('scores --by-pair does not accept positional arguments');
+    }
     const format = opts.format ?? 'text';
     const lang = opts.lang ?? 'en';
     if (!['text', 'json'].includes(format)) throw new Error('--format must be text or json');

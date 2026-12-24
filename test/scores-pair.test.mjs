@@ -28,7 +28,7 @@ test('scores --by-pair 按原始评分标签统计记录，只输出分组汇总
       ...entry,
       executor: { ...entry.executor, model: 'alias-model', site: 'remote' },
       executedModel: 'reported-reroute',
-      firstPass: false, reworkRounds: 1, durationMin: 12, quotaDelta: null,
+      firstPass: true, reworkRounds: 1, durationMin: 12, quotaDelta: null,
     },
     { ...unsuccessful, outcome: 'failed', reworkRounds: 3, durationMin: 40, quotaDelta: 0 },
     { ...entry, scopeViolation: true, durationMin: 20, quotaDelta: -2 },
@@ -57,7 +57,7 @@ test('scores --by-pair 按原始评分标签统计记录，只输出分组汇总
   const pair = summary.pairs.find((row) => row.task === 'slice' && row.identity === identity && row.scorer === 'orchestrator');
   assert.deepEqual(pair, {
     task: 'slice', identity, scorer: 'orchestrator', validRecords: 5, cancelledRecords: 1,
-    successfulRecords: 2, firstPassRecords: 1, reworkRounds: 4, reworkedRecords: 2,
+    successfulRecords: 2, firstPassRecords: 1, firstPassConflicts: 1, reworkRounds: 4, reworkedRecords: 2,
     durationMedianMin: 16, durationSamples: 4, quotaDeltaMedian: 0, quotaDeltaSamples: 3, lowSample: false,
   });
   const missing = summary.pairs.find((row) => row.scorer === 'Orchestrator');
@@ -72,6 +72,8 @@ test('scores --by-pair 按原始评分标签统计记录，只输出分组汇总
 
   const en = await cli([...args, '--by-pair']);
   const zh = await cli([...args, '--by-pair', '--lang', 'zh']);
+  assert.match(en, /First-pass flag conflicts with rework on 1 record/);
+  assert.match(zh, /首过标记与返工记录冲突 1 条/);
   assert.match(en, /Low sample/);
   assert.match(en, /0 pp \(3\/5 recorded, 2 missing\)/);
   assert.match(zh, /样本不足/);
@@ -99,5 +101,25 @@ test('scores --by-pair 处理空账本，其他命令拒绝该参数', async (t)
   assert.match(await cli([...args, '--lang', 'zh'], env), /暂无评分记录/);
   for (const cmd of ['plan', 'record', 'speed', 'dashboard', 'serve', 'validate', 'init']) {
     await assert.rejects(() => cli([cmd, '--by-pair'], env), /Unknown option: --by-pair/);
+  }
+});
+
+test('组合报表拒绝多余参数，坏账本只报行号，不回显原文', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'modelpace-pairs-invalid-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'records.jsonl');
+  const args = ['scores', '--by-pair', '--scores', file];
+  await assert.rejects(cli([...args, 'false']), /positional/);
+  await assert.rejects(cli([...args, 'review']), /positional/);
+  const lines = [0.1, 0.2].map(quotaDelta => JSON.stringify({ ...record, quotaDelta }));
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  assert.match(await cli(args), /0\.15 pp/);
+  for (const badLine of ['private-title-invalid', '{"private-title-invalid":true}']) {
+    fs.writeFileSync(file, [...lines, badLine].join('\n'));
+    await assert.rejects(cli(args), (error) => {
+      assert.match(error.message, /line 3/);
+      assert.doesNotMatch(error.message, /private-title/);
+      return true;
+    });
   }
 });

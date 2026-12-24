@@ -145,7 +145,7 @@ Use the demo ledger above to see counts for success, first pass and rework, plus
 node ./bin/modelpace.mjs scores --by-pair --scores demo-scores.jsonl
 ```
 
-The report counts ledger rows and shows cancellations separately. Missing measurements lower coverage, and the text shows how many are missing. Quota is shown in percentage points. Use `--config FILE` for custom executor aliases or a sample threshold, `--lang zh` for Chinese, and `--format json` for aggregates. The [field reference](docs/SCHEMA.md#scores-by-pair-cli) explains how to read small samples.
+The report counts ledger rows and shows cancellations separately. A first pass requires success, a first-pass flag and zero rework. Conflicting flags are reported separately. Missing measurements lower coverage, and the text shows how many are missing. Quota is shown in percentage points. Use `--config FILE` for custom executor aliases or a sample threshold, `--lang zh` for Chinese, and `--format json` for aggregates. The [field reference](docs/SCHEMA.md#scores-by-pair-cli) explains how to read small samples.
 
 ### Connecting to T3 Code
 
