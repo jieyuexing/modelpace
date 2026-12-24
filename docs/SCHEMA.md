@@ -167,6 +167,23 @@ On write, `record` and `dispatch_record` warn (and still write) when `provider` 
 }
 ```
 
+## Scores by pair (CLI)
+
+`modelpace scores --by-pair` is a read-only report. It groups ledger rows by `task`, the existing `scoreIdentity(executor, scoring.aliases)` and the exact `scorer` string. This includes case and whitespace in the scorer label. Treat `orchestrator` and similar labels as ledger roles. An independent reviewer's identity requires separate evidence.
+
+With `--format json`, the report contains `totalRecords`, `validRecords`, `cancelledRecords`, `minSamples` and `pairs`. Each group in `pairs` has `task`, `identity`, `scorer` and the following aggregates. Groups are displayed in task, identity and label order.
+
+| Field | Meaning |
+| --- | --- |
+| `validRecords`, `cancelledRecords` | Counts of non-cancelled and cancelled ledger rows. Repeated `taskId` values count once per row. Cancelled rows only contribute to the cancellation and overall totals, and a cancellation-only group is still listed. |
+| `successfulRecords`, `firstPassRecords` | Rows that meet the existing `dispatchSucceeded` rule, and the subset also marked `firstPass`. |
+| `reworkRounds`, `reworkedRecords` | Sum of rework rounds and count of rows with at least one round. |
+| `durationMedianMin`, `durationSamples` | Median wall time in minutes and count of recorded times, including measurements on failed or interrupted rows. |
+| `quotaDeltaMedian`, `quotaDeltaSamples` | Median quota delta in percentage points and count of recorded deltas, including measurements on failed or interrupted rows. |
+| `lowSample` | `true` if `validRecords < scoring.minSamples` (default 5). The report is descriptive and gives no winners. |
+
+Medians use the numeric values recorded for non-cancelled rows, including zero. With no measurements the median is `null` and the coverage count is zero. The missing count for either metric is `validRecords` minus its coverage count. Text output shows both counts. Output contains group labels and aggregates only. Quota deltas stay in percentage points. The report is available only through this CLI option and has no effect on dispatch decisions.
+
 ## Snapshot (`schemaVersion: 2`)
 
 `plan --snapshot FILE|-` accepts this shape, a raw T3 `server.getConfig` response, or what `--t3-auto` / `--t3-origin` fetch live (which are converted to this shape; by default `--t3-auto` reads `server.getConfig` once, and explicit `--t3-refresh-timeout <seconds>` / `t3RefreshTimeoutSeconds` / `MODELPACE_T3_REFRESH_TIMEOUT` > 0 — off by default — triggers `server.refreshProviders` when enabled instances have missing or stale `usageLimits.checkedAt`, causing T3 to probe each stale provider and spawn the official CLI once per Antigravity account, blocking up to the given seconds while stopping early once all refresh or 10s after the latest refresh, and skipping quota refresh calls when fresh). Timestamps are ISO 8601 strings.

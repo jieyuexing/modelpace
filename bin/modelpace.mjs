@@ -18,6 +18,7 @@ import {
   startDashboardServer,
 } from '../src/index.mjs';
 import { formatMachineHint } from '../src/core/machines.mjs';
+import { collectDispatchPairScores, formatDispatchPairScores } from '../src/core/scores.mjs';
 import { planDispatch, resolveDays, resolveT3RefreshTimeoutMsFromSources } from '../src/context.mjs';
 
 const HELP_EN = `modelpace - Multi-model dispatch, quota pacing & acceptance scoring for T3 Code
@@ -57,6 +58,13 @@ Plan options:
   --skill-ref DIR       Reference skill directory for read-only copy comparison (requires --skill-copy)
   --skill-copy ID=DIR   Repeatable instanceId=dir copy to compare against --skill-ref
 
+Scores options:
+  --by-pair             Summarize rework, duration and quota by task, executor identity and scorer label
+  --scores FILE         Acceptance ledger (or MODELPACE_SCORES)
+  --config FILE         Policy with scoring aliases and sample threshold (or MODELPACE_CONFIG)
+  --format text|json    Output format (default: text)
+  --lang en|zh          Output language (default: en)
+
 Speed options:
   --days N              Window in days (default: 30; today counts as the last day)
   --source local|t3     local: scan session logs (default); t3: ask the local T3 Code for its usage (Claude Code, Codex, OpenCode, Antigravity, Pi ...)
@@ -92,6 +100,13 @@ const HELP_ZH = `modelpace - 面向 T3 Code 的多模型派发、节奏门控与
   modelpace serve [选项]         在本机启动实时仪表盘
   modelpace validate --config F  校验 dispatch.config.json (schemaVersion 2)
   modelpace init [--out FILE]    输出或写入初始配置模板
+
+评分选项：
+  --by-pair             按任务类型、执行身份和评分标签汇总返工、耗时与额度（仅 scores）
+  --scores FILE         验收账本（或 MODELPACE_SCORES）
+  --config FILE         提供执行身份别名与样本门槛的配置（或 MODELPACE_CONFIG）
+  --format text|json    输出格式（默认 text）
+  --lang en|zh          输出语言（默认 en）
 
 下一步：
   1. modelpace plan --t3-auto --task slice --lang zh   向本机 T3 Code 要一个派发建议
@@ -320,18 +335,20 @@ export async function runCli(
   }
 
   if (cmd === 'scores') {
-    const { opts } = parseFlags(rest, ['--scores', '--config', '--format', '--lang']);
+    const { opts } = parseFlags(rest, ['--scores', '--config', '--format', '--lang'], ['--by-pair']);
     const format = opts.format ?? 'text';
     const lang = opts.lang ?? 'en';
     if (!['text', 'json'].includes(format)) throw new Error('--format must be text or json');
     if (!['en', 'zh'].includes(lang)) throw new Error('--lang must be en or zh');
 
     const { policy } = loadConfig(opts.config, env);
-    const summary = collectDispatchScores({ scoresFile: opts.scores, env }, policy.scoring);
+    const collect = opts['by-pair'] ? collectDispatchPairScores : collectDispatchScores;
+    const formatText = opts['by-pair'] ? formatDispatchPairScores : formatDispatchScores;
+    const summary = collect({ scoresFile: opts.scores, env }, policy.scoring);
     if (format === 'json') {
       write(JSON.stringify(summary, null, 2) + '\n');
     } else {
-      write(formatDispatchScores(summary, { lang }).join('\n') + '\n');
+      write(formatText(summary, { lang }).join('\n') + '\n');
     }
     return 0;
   }

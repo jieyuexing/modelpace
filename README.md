@@ -136,6 +136,17 @@ The ledger defaults to `$XDG_DATA_HOME/modelpace/scores.jsonl` (`~/.local/share/
 
 For multi-lane runs, plan before each lane, record the `provider`/`model`/`effort` actually used in your run log, and record each verified lane separately (carrying `executedModel` when present). Before unattended runs, agree on reserve stop lines with the user via `weeklyMinRemainingPercent`, `defaultMinRemainingPercent`, and `longTaskMinRemainingPercent`, stop opening lanes when `plan` returns `pause`, and leave paid-credit decisions to the user.
 
+### Compare executor and scorer pairs
+
+Use the demo ledger above to see counts for success, first pass and rework, plus medians and coverage for wall time and quota. Groups use task type, aliased executor identity and the exact ledger `scorer` label. A label such as `orchestrator` describes the recorded scoring role. Verifying a reviewer's identity requires separate evidence.
+
+<!-- docs-test expect: scorer label "orchestrator" -->
+```bash
+node ./bin/modelpace.mjs scores --by-pair --scores demo-scores.jsonl
+```
+
+The report counts ledger rows and shows cancellations separately. Missing measurements lower coverage, and the text shows how many are missing. Quota is shown in percentage points. Use `--config FILE` for custom executor aliases or a sample threshold, `--lang zh` for Chinese, and `--format json` for aggregates. The [field reference](docs/SCHEMA.md#scores-by-pair-cli) explains how to read small samples.
+
 ### Connecting to T3 Code
 
 `--t3-auto` runs the local T3 CLI (`t3 auth session issue --scope orchestration:read --ttl 2m --label modelpace`), reads `server.getConfig` with that token, and revokes the session in a `finally` step. By default it reads `server.getConfig` once and skips refreshing quota. Pass `--t3-refresh-timeout <seconds>` (or `MODELPACE_T3_REFRESH_TIMEOUT`; > 0) to opt in to refreshing stale or missing enabled instances: when all enabled instances already have fresh `usageLimits.checkedAt` (within `pacing.maxSnapshotAgeMinutes`, default 15), no quota refresh RPC is sent; otherwise it triggers `server.refreshProviders` — causing T3 to probe each stale provider (spawning the official CLI once per Antigravity account) — and polls `server.getConfig`, blocking at most the given number of seconds (stopping early once all targets refresh, 10 seconds after the latest target refreshes if another stays stale, or on error by falling back to the last successfully read config). The session lives at most 2 minutes and can only read orchestration state — it cannot open terminals or write files. It is opt-in per command (`--t3-auto` or `MODELPACE_AUTO=1`); leave it off and use `--snapshot` or `--t3-origin` with your own token if you prefer. Every `plan --t3-auto` issues one session. `dashboard` also scans local session logs for Speed, and `serve` re-runs the whole load every 15 seconds while its page is open, so `serve --t3-auto` issues and revokes a session every 15 seconds.

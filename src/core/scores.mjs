@@ -498,6 +498,87 @@ export function collectDispatchScores(options = {}, config = {}) {
   return { ...summary, ranking: rankDispatchScores(summary, config) };
 }
 
+export function collectDispatchPairScores(options = {}, config = {}) {
+  const records = readDispatchRecords({ ...options, config });
+  const minSamples = config.minSamples ?? DEFAULT_SCORING_CONFIG.minSamples;
+  const groups = new Map();
+  let cancelledRecords = 0;
+
+  for (const record of records) {
+    const { task, scorer } = record;
+    const identity = scoreIdentity(record.executor, config.aliases);
+    const key = JSON.stringify([task, identity, scorer]);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        task, identity, scorer,
+        validRecords: 0, cancelledRecords: 0, successfulRecords: 0, firstPassRecords: 0,
+        reworkRounds: 0, reworkedRecords: 0, durations: [], quotaDeltas: [],
+      });
+    }
+    const pair = groups.get(key);
+    if (record.outcome === 'cancelled') {
+      pair.cancelledRecords++;
+      cancelledRecords++;
+      continue;
+    }
+    pair.validRecords++;
+    if (dispatchSucceeded(record)) {
+      pair.successfulRecords++;
+      if (record.firstPass) pair.firstPassRecords++;
+    }
+    pair.reworkRounds += record.reworkRounds;
+    if (record.reworkRounds > 0) pair.reworkedRecords++;
+    if (record.durationMin !== null) pair.durations.push(record.durationMin);
+    if (record.quotaDelta !== null) pair.quotaDeltas.push(record.quotaDelta);
+  }
+
+  return {
+    totalRecords: records.length,
+    validRecords: records.length - cancelledRecords,
+    cancelledRecords,
+    minSamples,
+    pairs: [...groups.values()]
+      .sort((a, b) => a.task.localeCompare(b.task) || a.identity.localeCompare(b.identity) || a.scorer.localeCompare(b.scorer))
+      .map(({ durations, quotaDeltas, ...pair }) => ({
+        ...pair,
+        durationMedianMin: median(durations),
+        durationSamples: durations.length,
+        quotaDeltaMedian: median(quotaDeltas),
+        quotaDeltaSamples: quotaDeltas.length,
+        lowSample: pair.validRecords < minSamples,
+      })),
+  };
+}
+
+export function formatDispatchPairScores(summary, { lang = 'en' } = {}) {
+  const zh = lang === 'zh';
+  if (summary.totalRecords === 0) return [zh ? '暂无评分记录' : 'No dispatch records found.'];
+
+  const metric = (value, samples, total, unit) => {
+    const reading = value === null ? (zh ? '未记录' : 'n/a') : `${value} ${unit}`;
+    const missing = total - samples;
+    return zh ? `${reading}（覆盖 ${samples}/${total}，缺失 ${missing}）` : `${reading} (${samples}/${total} recorded, ${missing} missing)`;
+  };
+  const lines = [zh
+    ? `执行与评分组合 · ${summary.validRecords} 条有效记录 · 取消 ${summary.cancelledRecords} 条`
+    : `Executor and scorer pairs · Valid records ${summary.validRecords} · Cancelled ${summary.cancelledRecords}`];
+
+  for (const pair of summary.pairs) {
+    const { task, identity, scorer, validRecords, cancelledRecords, successfulRecords, firstPassRecords, reworkRounds, reworkedRecords } = pair;
+    const duration = metric(pair.durationMedianMin, pair.durationSamples, validRecords, zh ? '分钟' : 'min');
+    const quota = metric(pair.quotaDeltaMedian, pair.quotaDeltaSamples, validRecords, zh ? '个百分点' : 'pp');
+    const sample = pair.lowSample
+      ? (zh ? ` · 样本不足（少于 ${summary.minSamples} 条有效记录）` : ` · Low sample (${validRecords}/${summary.minSamples} valid records)`)
+      : '';
+    lines.push('', `${task} × ${identity} × ${zh ? '评分标签' : 'scorer label'} ${JSON.stringify(scorer)}${sample}`);
+    lines.push(zh
+      ? `  有效 ${validRecords} · 取消 ${cancelledRecords} · 成功 ${successfulRecords} · 首过 ${firstPassRecords} · 返工 ${reworkRounds} 轮（${reworkedRecords} 条）`
+      : `  Valid ${validRecords} · Cancelled ${cancelledRecords} · Succeeded ${successfulRecords} · First pass ${firstPassRecords} · Rework rounds ${reworkRounds} · Records with rework ${reworkedRecords}`);
+    lines.push(zh ? `  耗时中位数 ${duration} · 额度变动中位数 ${quota}` : `  Median duration ${duration} · Median quota delta ${quota}`);
+  }
+  return lines;
+}
+
 const pct = (value) => `${(value * 100).toFixed(1)}%`;
 
 export function formatDispatchScores(summary, { lang = 'en' } = {}) {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `scores --by-pair` summarizes rework, wall time and quota coverage by task, executor identity and the ledger's scorer label. It reports cancellations and flags small samples.
 - `plan` and MCP `dispatch_plan` report machine load alongside the quota recommendation. Live plans read CPU and memory on the quota connection, and `--machines FILE|-` or MCP `machines` supplies linked machine readings for advice on heavy commands.
 - `plan --skill-ref DIR --skill-copy INSTANCE=DIR` compares local Skill copies and flags manual-only declarations without changing which candidate is recommended.
 - `speed --format png --out FILE`: the dashboard's Share Image (1200px @2x) without a browser tab, drawn by headless Chrome or Chromium (`MODELPACE_CHROME` overrides the path) and read back from the page.

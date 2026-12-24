@@ -58,6 +58,7 @@ Without `--config` the built-in policy is used (instances `codex`, `claudeAgent`
 | A task depends on a specific local Skill copy | Add `--skill-ref DIR --skill-copy INSTANCE=DIR` to `plan`. See [scope and limits](docs/SCHEMA.md#skill-copy-checks). | CLI only |
 | A delegated result was independently verified (tests, diff, user acceptance) | `modelpace record --json FILE\|-` | `dispatch_record` |
 | Asked why a model is (not) preferred | `modelpace scores` | `dispatch_scores` |
+| Comparing observed rework, duration and quota for executor and scorer pairs | `modelpace scores --by-pair --scores FILE` ([aggregation rules](docs/SCHEMA.md#scores-by-pair-cli)) | CLI only |
 | Asked which model is fastest on this machine | `modelpace speed --days 30` | `dispatch_speed` |
 | User wants a shareable picture of the speed leaderboard (any window) | `modelpace speed --source t3 --since DAY --until DAY --format png --lang zh --out FILE` (`--source local --days N` without T3) | none |
 | User wants a visual overview | `modelpace dashboard --t3-auto --out dashboard.html` (or `serve`) | none |

@@ -114,6 +114,17 @@ node ./bin/modelpace.mjs scores --scores demo-scores.jsonl
 
 拆分多条 lane 时，每条 lane 派发前各自 `plan`、在运行记录里记下实跑的 `provider`/`model`/`effort`，验收后逐条 `record`（有 `executedModel` 就带上）。无人值守长跑前先与用户约定停线，写进 `weeklyMinRemainingPercent`、`defaultMinRemainingPercent`、`longTaskMinRemainingPercent`，`plan` 返回 `pause` 即停止开新 lane；是否使用付费额度由用户决定，modelpace 不代决。
 
+### 比较执行与评分组合
+
+用上面的演示账本查看成功、首过、返工次数，以及耗时和额度的中位数与覆盖数。报表按任务类型、经别名归一的执行身份和账本中的原始 `scorer` 标签分组。`orchestrator` 这类标签表示账本记下的评分角色，确认独立评审者的身份需要另有依据。
+
+<!-- docs-test expect: 评分标签 "orchestrator" -->
+```bash
+node ./bin/modelpace.mjs scores --by-pair --scores demo-scores.jsonl --lang zh
+```
+
+报表按账本记录计数，取消记录单独列出。文本列明测量覆盖与缺失数量，额度单位为百分点。可用 `--config FILE` 指定执行身份别名和样本门槛，或用 `--format json` 读取汇总字段。统计口径见[字段说明](docs/SCHEMA.md#scores-by-pair-cli)。
+
 ### 连接 T3 Code
 
 `--t3-auto` 会运行本机 T3 CLI（`t3 auth session issue --scope orchestration:read --ttl 2m --label modelpace`），用该令牌读取 `server.getConfig`，并在 `finally` 中吊销会话。默认关闭刷新，只读取一次 `server.getConfig`；显式传入 `--t3-refresh-timeout <秒>`（或 MCP `t3RefreshTimeoutSeconds`、环境变量 `MODELPACE_T3_REFRESH_TIMEOUT`，默认 `0` 关闭）且值大于 0 时才开启刷新：若所有启用实例的 `usageLimits.checkedAt` 都未超过 `pacing.maxSnapshotAgeMinutes`（默认 15 分钟），不发额度刷新 RPC；如有启用实例额度缺失或过期，会为这些实例调用 `server.refreshProviders`——触发 T3 去探测对应提供方（Antigravity 每个号会起一次官方 CLI）——并轮询 `server.getConfig`，最长阻塞时间等于给定秒数（全部变新、或至少一个变新后 10 秒内无新目标变新时提前结束；刷新或轮询出错、超时则返回最后一次成功读到的配置由决策核照常降级）。会话最长 2 分钟，只能读取编排状态，不能开终端或写文件。它按命令显式开启（`--t3-auto` 或 `MODELPACE_AUTO=1`）；不想用就改用 `--snapshot`，或 `--t3-origin` 加自己的令牌。每次 `plan --t3-auto` 签发一次会话；`dashboard` 还会扫描本机会话日志算 Speed；`serve` 在页面打开期间每 15 秒重跑一遍完整加载，所以 `serve --t3-auto` 每 15 秒签发并吊销一次会话。
