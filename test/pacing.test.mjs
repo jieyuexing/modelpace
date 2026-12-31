@@ -305,6 +305,42 @@ test('pay-as-you-go budget gating blocks when spent >= budget or isAvailable=fal
   assert.equal(overBudget.eligible, false);
 });
 
+test('an API balance reading without quota windows does not change eligibility', () => {
+  const evaluate = (usageLimits) => {
+    const snapshot = normalizeT3ConfigToSnapshot(
+      {
+        providers: [
+          {
+            instanceId: 'deepseek-harness',
+            driver: 'acpRegistry',
+            status: 'ready',
+            checkedAt: new Date(NOW - 60_000).toISOString(),
+            ...(usageLimits ? { usageLimits } : {}),
+          },
+        ],
+      },
+      NOW,
+    );
+    return evaluateInstanceCandidate({
+      instance: snapshot.instances['deepseek-harness'],
+      instancePolicy: {},
+      now: NOW,
+    });
+  };
+  const unread = evaluate();
+  assert.equal(unread.eligible, true);
+  for (const apiBalance of [
+    { status: 'reported', available: true, balances: [{ currency: 'CNY', total: '8.00', toppedUp: '8.00', granted: '0.00' }] },
+    { status: 'failed' },
+  ]) {
+    const checkedAt = new Date(NOW - 3_600_000).toISOString();
+    assert.deepEqual(
+      evaluate({ checkedAt, windows: [], unavailable: { reason: 'unsupported' }, apiBalance }),
+      unread,
+    );
+  }
+});
+
 test('allowUnmetered allows ready authenticated not_applicable instances while keeping unavailable blocked', () => {
   const snapshot = normalizeT3ConfigToSnapshot(
     {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An API balance reading without quota windows (`usageLimits.apiBalance`) no longer makes a T3 instance `not_applicable`; dispatch treats it like an instance that has not reported usage.
 - `scores --by-pair` summarizes rework, wall time and quota coverage by task, executor identity and the ledger's scorer label. It reports cancellations and flags small samples.
 - `plan` and MCP `dispatch_plan` report machine load alongside the quota recommendation. Live plans read CPU and memory on the quota connection, and `--machines FILE|-` or MCP `machines` supplies linked machine readings for advice on heavy commands.
 - `plan --skill-ref DIR --skill-copy INSTANCE=DIR` compares local Skill copies and flags manual-only declarations without changing which candidate is recommended.

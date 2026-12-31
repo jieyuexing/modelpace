@@ -214,7 +214,9 @@ function normalizeProviderEntry(provider, observedIso) {
   const driver = String(provider.driver ?? instanceId).trim();
   const enabled = provider.enabled !== false;
   const installed = provider.installed !== false;
-  const limits = isObject(provider.usageLimits) ? provider.usageLimits : null;
+  const reported = isObject(provider.usageLimits) ? provider.usageLimits : null;
+  // An API balance without quota windows says nothing about quota, so it must not change dispatch.
+  const limits = isObject(reported?.apiBalance) && !reported.windows?.length ? null : reported;
   const authStatus = provider.auth?.status;
 
   let status = 'ready';
